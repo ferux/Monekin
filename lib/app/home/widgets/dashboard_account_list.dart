@@ -112,10 +112,15 @@ class DashboardAccountList extends StatelessWidget {
 }
 
 class _AccountRow extends StatelessWidget {
-  const _AccountRow({required this.account, required this.dateRangeService});
+  const _AccountRow({
+    required this.account,
+    required this.dateRangeService,
+    this.showGroup = true,
+  });
 
   final Account account;
   final DatePeriodState dateRangeService;
+  final bool showGroup;
 
   @override
   Widget build(BuildContext context) {
@@ -124,8 +129,8 @@ class _AccountRow extends StatelessWidget {
         tag: 'dashboard-page__account-icon-${account.id}',
         child: account.displayIcon(context, size: 26),
       ),
-      title: Text(account.name),
-      subtitle: Text(account.type.title(context)),
+      title: Text(account.label(showGroup: showGroup)),
+      subtitle: Text(account.formType.title(context)),
       onTap: () => RouteUtils.pushRoute(
         AccountDetailsPage(
           account: account,
@@ -283,6 +288,7 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
           _AccountRow(
             account: account,
             dateRangeService: widget.dateRangeService,
+            showGroup: false,
           ),
       ],
     );

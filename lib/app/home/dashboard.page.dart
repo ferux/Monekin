@@ -11,6 +11,7 @@ import 'package:monekin/app/home/widgets/dashboard_balance_scope.dart';
 import 'package:monekin/app/home/widgets/finance_health_donut.dart';
 import 'package:monekin/app/home/widgets/first_transaction_guide_card.dart';
 import 'package:monekin/app/home/widgets/new_transaction_fl_button.dart';
+import 'package:monekin/app/home/widgets/vacation_mode_button.dart';
 import 'package:monekin/app/layout/page_context.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/settings/widgets/edit_profile_modal.dart';
@@ -509,6 +510,8 @@ class DashboardPageState extends State<DashboardPage> {
         Expanded(child: _buildWelcome(context)),
         ?refreshButton,
         if (refreshButton != null) const SizedBox(width: 8),
+        const VacationModeButton(),
+        const SizedBox(width: 8),
         _buildPrivateModeButton(context),
       ],
     );

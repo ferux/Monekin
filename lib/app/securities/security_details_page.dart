@@ -655,7 +655,7 @@ class _SecurityDetailsPageState extends State<SecurityDetailsPage> {
               children: positions.map((p) {
                 return ListTile(
                   leading: p.account.displayIcon(context),
-                  title: Text(p.account.name),
+                  title: Text(p.account.label()),
                   subtitle: Text(
                     '${UINumberFormatter.decimal(amountToConvert: p.data.quantity).getFormattedAmount()} · '
                     '${t.assets.holdings.avg_cost}: ${UINumberFormatter.decimal(amountToConvert: p.data.holding.avgCostPrice).getFormattedAmount()}',

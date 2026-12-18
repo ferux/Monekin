@@ -8,6 +8,7 @@ import 'package:monekin/app/accounts/account_selector.dart';
 import 'package:monekin/app/accounts/details/holdings_card.dart';
 import 'package:monekin/app/categories/selectors/category_picker.dart';
 import 'package:monekin/app/tags/tags_selector.modal.dart';
+import 'package:monekin/app/transactions/form/state/transaction_form_tags.dart';
 import 'package:monekin/app/transactions/form/dialogs/amount_selector.dart';
 import 'package:monekin/app/transactions/form/dialogs/evaluate_expression.dart';
 import 'package:monekin/core/database/app_db.dart';
@@ -26,8 +27,10 @@ import 'package:monekin/core/extensions/color.extensions.dart';
 import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/debt/debt.dart';
 import 'package:monekin/core/models/tags/tag.dart';
+import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_form_field.enum.dart';
@@ -85,8 +88,26 @@ class TransactionFormController extends ChangeNotifier {
 
   final TextEditingController _amountTextController = TextEditingController();
   bool _amountFieldSyncGuard = false;
+  String _lastAmountText = '';
 
   double transactionValue = 0;
+  final TextEditingController purchaseAmountController =
+      TextEditingController();
+  Currency? purchaseCurrency;
+  bool isPurchaseChargeEstimated = false;
+  bool isEstimatingPurchaseCharge = false;
+  int _purchaseEstimateRequest = 0;
+
+  bool get showsPurchaseReceipt =>
+      transactionType == TransactionType.expense && purchaseCurrency != null;
+
+  double? get purchaseAmount {
+    final amount = double.tryParse(
+      purchaseAmountController.text.trim().replaceAll(',', '.'),
+    );
+    return amount != null && amount.isFinite && amount > 0 ? amount : null;
+  }
+
   final TextEditingController valueInDestinyController =
       TextEditingController();
   double? get valueInDestinyToNumber =>
@@ -100,7 +121,17 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController notesController = TextEditingController();
   final TextEditingController titleController = TextEditingController();
   RecurrencyData recurrentRule = const RecurrencyData.noRepeat();
-  List<Tag> tags = [];
+  final _formTags = TransactionFormTags();
+
+  Tag? get _automaticTag => _formTags.automaticTagFor(
+    transactionType,
+    recurrent: recurrentRule.isRecurrent,
+  );
+
+  List<Tag> get tags => [..._formTags.selected, ?_automaticTag];
+
+  List<String> get reusableTagIds =>
+      _formTags.selected.map((tag) => tag.id).toList();
 
   // --- Security trades (stock/fund/crypto buy & sell) ---------------------
   SecurityInDB? _security;
@@ -492,6 +523,7 @@ class TransactionFormController extends ChangeNotifier {
     _disposed = true;
     _amountTextController.removeListener(_onAmountFieldTextChanged);
     _amountTextController.dispose();
+    purchaseAmountController.dispose();
     valueInDestinyController.removeListener(_onValueInDestinyTextChanged);
     valueInDestinyController.dispose();
     quantityController.removeListener(_onTradeFieldChanged);
@@ -514,15 +546,18 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   void _onAmountFieldTextChanged() {
+    final text = _amountTextController.text;
+    if (text == _lastAmountText) return;
+    _lastAmountText = text;
     if (_amountFieldSyncGuard) return;
 
-    final raw = _amountTextController.text.trim().replaceAll(',', '.');
+    _cancelPurchaseEstimate();
+    isPurchaseChargeEstimated = false;
+    final raw = text.trim().replaceAll(',', '.');
 
     if (raw.isEmpty) {
-      if (transactionValue != 0) {
-        transactionValue = 0;
-        _safeNotify();
-      }
+      transactionValue = 0;
+      _safeNotify();
       return;
     }
 
@@ -530,11 +565,114 @@ class TransactionFormController extends ChangeNotifier {
     try {
       parsed = evaluateExpression(raw);
     } catch (_) {
+      if (showsPurchaseReceipt) {
+        transactionValue = 0;
+        _safeNotify();
+      }
       return;
     }
 
     transactionValue = parsed;
     _safeNotify();
+  }
+
+  void setPurchaseCurrency(Currency? currency) {
+    if (_disposed || purchaseCurrency?.code == currency?.code) return;
+    if (currency != null && currency.code == fromAccount?.currencyId) return;
+
+    _cancelPurchaseEstimate();
+    _clearEstimatedCharge();
+    purchaseAmountController.clear();
+    purchaseCurrency = currency;
+    _safeNotify();
+  }
+
+  void confirmEstimatedCharge() {
+    isPurchaseChargeEstimated = false;
+    _safeNotify();
+  }
+
+  void onPurchaseAmountChanged(String _) {
+    _cancelPurchaseEstimate();
+    _clearEstimatedCharge();
+    _safeNotify();
+  }
+
+  void _cancelPurchaseEstimate() {
+    _purchaseEstimateRequest++;
+    isEstimatingPurchaseCharge = false;
+  }
+
+  void _clearEstimatedCharge() {
+    if (!isPurchaseChargeEstimated) return;
+
+    isPurchaseChargeEstimated = false;
+    transactionValue = 0;
+    syncAmountFieldFromTransactionValue();
+  }
+
+  Future<void> estimatePurchaseCharge(BuildContext context) async {
+    final account = fromAccount;
+    final currency = purchaseCurrency;
+    final amount = purchaseAmount;
+    if (!showsPurchaseReceipt ||
+        account == null ||
+        currency == null ||
+        amount == null ||
+        isEstimatingPurchaseCharge) {
+      return;
+    }
+
+    final t = Translations.of(context);
+    final request = ++_purchaseEstimateRequest;
+    isEstimatingPurchaseCharge = true;
+    _safeNotify();
+
+    try {
+      final rate = await ExchangeRateService.instance.findExchangeRate(
+        fromCurrency: currency.code,
+        toCurrency: account.currencyId,
+        date: date,
+      );
+      if (_disposed ||
+          !context.mounted ||
+          _purchaseEstimateRequest != request ||
+          !showsPurchaseReceipt) {
+        return;
+      }
+
+      if (rate == null) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.ferux_fx.enter_charge_manually),
+        );
+        return;
+      }
+
+      final charge = double.parse(
+        (amount * rate).toStringAsFixed(account.currency.decimalPlaces),
+      );
+      if (!charge.isFinite || charge <= 0) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.ferux_fx.enter_charge_manually),
+        );
+        return;
+      }
+
+      transactionValue = charge;
+      isPurchaseChargeEstimated = true;
+      syncAmountFieldFromTransactionValue();
+    } catch (error) {
+      if (!_disposed &&
+          context.mounted &&
+          _purchaseEstimateRequest == request) {
+        MonekinSnackbar.error(SnackbarParams.fromError(error));
+      }
+    } finally {
+      if (_purchaseEstimateRequest == request) {
+        isEstimatingPurchaseCharge = false;
+        _safeNotify();
+      }
+    }
   }
 
   void syncAmountFieldFromTransactionValue() {
@@ -559,6 +697,10 @@ class TransactionFormController extends ChangeNotifier {
 
   void onTransactionTypeChanged(TransactionType newType) {
     if (newType == transactionType) return;
+    if (newType != TransactionType.expense && showsPurchaseReceipt) {
+      setPurchaseCurrency(null);
+    }
+
     transactionType = newType;
     if (transactionType.isTransfer && transactionValue.isNegative) {
       transactionValue = transactionValue * -1;
@@ -583,6 +725,12 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   Future<void> _initializeFormValues() async {
+    if (_linkedDebt == null) {
+      _formTags.vacationTag = await TagService.instance
+          .watchVacationTag()
+          .first;
+    }
+
     final settings = await DefaultTransactionValuesService.instance
         .getAllSettings()
         .first;
@@ -665,7 +813,7 @@ class TransactionFormController extends ChangeNotifier {
     }
 
     if (tagIdsToLoad != null && tagIdsToLoad.isNotEmpty) {
-      tags = await TagService.instance
+      _formTags.selected = await TagService.instance
           .getTags(filter: (t) => t.id.isIn(tagIdsToLoad!))
           .first;
     }
@@ -719,13 +867,35 @@ class TransactionFormController extends ChangeNotifier {
       return;
     }
 
-    if ((transactionType.isIncomeOrExpense && selectedCategory == null) ||
+    if (fromAccount == null ||
+        (transactionType.isIncomeOrExpense && selectedCategory == null) ||
         (transactionType.isTransfer && transferAccount == null)) {
       shakeKey.currentState?.shake();
       return;
     }
 
     final t = Translations.of(context);
+    final currency = purchaseCurrency;
+    PurchaseReceipt? purchaseReceipt;
+    if (showsPurchaseReceipt && currency != null) {
+      final amount = purchaseAmount;
+      if (amount == null) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.ferux_fx.enter_purchase_amount),
+        );
+        return;
+      }
+      if (!transactionValue.isFinite || transactionValue <= 0) {
+        MonekinSnackbar.warning(SnackbarParams(t.ferux_fx.enter_charge));
+        return;
+      }
+
+      purchaseReceipt = PurchaseReceipt(
+        amount: amount,
+        currency: currency,
+        estimatedCharge: isPurchaseChargeEstimated,
+      );
+    }
 
     if (transactionValue == 0) {
       MonekinSnackbar.warning(
@@ -819,71 +989,32 @@ class TransactionFormController extends ChangeNotifier {
       assetID: _transactionToEdit?.assetID,
     );
 
-    Future<int> postCall = TransactionService.instance.updateTransaction(
-      transactionToPost,
-    );
-
-    if (!isEditMode) {
-      postCall = TransactionService.instance.insertTransaction(
+    final tagIds = tags.map((tag) => tag.id).toList();
+    final lastUsedTagIds = reusableTagIds;
+    try {
+      await TransactionService.instance.saveTransactionWithDetails(
         transactionToPost,
+        isEdit: isEditMode,
+        tagIds: tagIds,
+        purchaseReceipt: purchaseReceipt,
       );
+
+      if (!isEditMode) {
+        DefaultTransactionValuesService.lastCreatedTransaction.value = (
+          transaction: transactionToPost,
+          tagIds: lastUsedTagIds,
+        );
+      }
+
+      if (context.mounted) RouteUtils.popRoute();
+      MonekinSnackbar.success(
+        SnackbarParams(
+          isEditMode ? t.transaction.edit_success : t.transaction.new_success,
+        ),
+      );
+    } catch (error) {
+      MonekinSnackbar.error(SnackbarParams.fromError(error));
     }
-
-    await postCall
-        .then((value) async {
-          final db = AppDB.instance;
-          final existingTags = _transactionToEdit?.tags ?? [];
-          final tagsToRemove = existingTags
-              .where(
-                (existingTag) =>
-                    !tags.any((newTag) => newTag.id == existingTag.id),
-              )
-              .toList();
-          final tagsToAdd = tags
-              .where(
-                (newTag) => !existingTags.any(
-                  (existingTag) => existingTag.id == newTag.id,
-                ),
-              )
-              .toList();
-
-          try {
-            for (final tag in tagsToRemove) {
-              await (db.delete(db.transactionTags)..where(
-                    (tbl) =>
-                        tbl.tagID.isValue(tag.id) &
-                        tbl.transactionID.isValue(newTrID),
-                  ))
-                  .go();
-            }
-
-            await TagService.instance.linkTagsToTransaction(
-              transactionId: newTrID,
-              tagIds: tagsToAdd.map((t) => t.id).toList(),
-            );
-
-            DefaultTransactionValuesService.lastCreatedTransaction.value = (
-              transaction: transactionToPost,
-              tagIds: tags.map((t) => t.id).toList(),
-            );
-
-            RouteUtils.popRoute();
-
-            MonekinSnackbar.success(
-              SnackbarParams(
-                isEditMode
-                    ? t.transaction.edit_success
-                    : t.transaction.new_success,
-              ),
-            );
-          } catch (error) {
-            if (context.mounted) RouteUtils.popRoute();
-            MonekinSnackbar.error(SnackbarParams.fromError(error));
-          }
-        })
-        .catchError((error) {
-          MonekinSnackbar.error(SnackbarParams.fromError(error));
-        });
   }
 
   Future<void> _submitSecurityTrade(BuildContext context) async {
@@ -1067,12 +1198,18 @@ class TransactionFormController extends ChangeNotifier {
     status = transaction.status;
     selectedCategory = transaction.category;
     recurrentRule = transaction.recurrentInfo;
-    tags = [...transaction.tags];
+    _formTags.selected = [...transaction.tags];
 
     notesController.text = transaction.notes ?? '';
     titleController.text = transaction.title ?? '';
     transactionValue = transaction.value;
     transactionType = transaction.type;
+    final receipt = transaction.purchaseReceipt;
+    if (receipt != null && receipt.currency.code != fromAccount?.currencyId) {
+      purchaseCurrency = receipt.currency;
+      purchaseAmountController.text = _plainNumber(receipt.amount);
+      isPurchaseChargeEstimated = receipt.estimatedCharge;
+    }
 
     if (transactionType == TransactionType.investment) {
       transactionValue = transaction.value.abs();
@@ -1118,17 +1255,25 @@ class TransactionFormController extends ChangeNotifier {
       ),
     );
     if (value == null || _disposed) return;
-    tags = value.selectedTags.nonNulls.toList();
-    _safeNotify();
+    _updateTags(value.selectedTags.nonNulls.toList());
   }
 
   void removeTag(Tag tag) {
-    tags = [...tags]..removeWhere((e) => e.id == tag.id);
+    _updateTags(tags.where((item) => item.id != tag.id).toList());
+  }
+
+  void _updateTags(List<Tag> selection) {
+    _formTags.update(selection, automaticTag: _automaticTag);
     _safeNotify();
   }
 
   void setDate(DateTime v) {
+    final changedPurchaseDate = !DateUtils.isSameDay(date, v);
     date = v;
+    if (showsPurchaseReceipt && changedPurchaseDate) {
+      _cancelPurchaseEstimate();
+      _clearEstimatedCharge();
+    }
     _safeNotify();
     if (_security != null) unawaited(_loadTradeCurrencyAndRate());
   }
@@ -1144,7 +1289,21 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   void setFromAccount(Account? a) {
+    final changedChargeCurrency = fromAccount?.currencyId != a?.currencyId;
     fromAccount = a;
+    if (showsPurchaseReceipt && changedChargeCurrency) {
+      _cancelPurchaseEstimate();
+      isPurchaseChargeEstimated = false;
+
+      if (purchaseCurrency?.code == a?.currencyId) {
+        transactionValue = purchaseAmount ?? 0;
+        purchaseAmountController.clear();
+        purchaseCurrency = null;
+      } else {
+        transactionValue = 0;
+      }
+      syncAmountFieldFromTransactionValue();
+    }
     _safeNotify();
   }
 
@@ -1176,6 +1335,8 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   void applyAmountFromSelector(double amount) {
+    _cancelPurchaseEstimate();
+    isPurchaseChargeEstimated = false;
     transactionValue = amount;
     syncAmountFieldFromTransactionValue();
     _safeNotify();
@@ -1312,7 +1473,7 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   Future<void> onSavePressed(BuildContext context) async {
-    if (isSubmitting) return;
+    if (isSubmitting || isEstimatingPurchaseCharge) return;
 
     if (formKey.currentState!.validate()) {
       formKey.currentState!.save();
@@ -1338,7 +1499,8 @@ class TransactionFormController extends ChangeNotifier {
       builder: (ctx) => AmountSelector(
         title: tr.transaction.form.value,
         initialAmount: transactionValue,
-        enableSignToggleButton: transactionType.isIncomeOrExpense,
+        enableSignToggleButton:
+            transactionType.isIncomeOrExpense && !showsPurchaseReceipt,
         currency: fromAccount?.currency,
         onSubmit: (amount) {
           applyAmountFromSelector(amount);

@@ -58,10 +58,10 @@ class NetWorthCompositionCard extends StatelessWidget {
         final holdings = values[1];
         return (
           cash: _BreakdownItem(
-            title: account.name,
+            title: account.label(),
             amount: accountTotal - holdings,
           ),
-          investments: _BreakdownItem(title: account.name, amount: holdings),
+          investments: _BreakdownItem(title: account.label(), amount: holdings),
         );
       }),
     );

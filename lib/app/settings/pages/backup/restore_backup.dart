@@ -20,7 +20,9 @@ Future<bool> pickAndRestoreBackup() async {
       MonekinSnackbar.error(
         SnackbarParams(
           'Failed to migrate the database to version ${err.targetVersion}',
-          message: 'A backup was kept at ${err.backupPath}',
+          message: err.backupPath == null
+              ? null
+              : 'A backup was kept at ${err.backupPath}',
           duration: const Duration(seconds: 8),
           actions: [
             MonekinSnackbarAction(

@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/debts/debt_service.dart';
-import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/account/asset_valuation_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
@@ -178,7 +177,12 @@ class TransactionViewActionService {
     String newTrId,
   ) async {
     final copy = transaction.copyWith(id: newTrId);
-    await transactionService.insertTransaction(copy);
+    await transactionService.saveTransactionWithDetails(
+      copy,
+      isEdit: false,
+      tagIds: transaction.tags.map((tag) => tag.id).toList(),
+      purchaseReceipt: transaction.purchaseReceipt,
+    );
 
     if (copy.assetID != null &&
         copy.type == TransactionType.investment &&
@@ -190,11 +194,6 @@ class TransactionViewActionService {
         ),
       );
     }
-
-    await TagService.instance.linkTagsToTransaction(
-      transactionId: newTrId,
-      tagIds: transaction.tags.map((t) => t.id).toList(),
-    );
   }
 
   Future<int> updateTransactionStatus(

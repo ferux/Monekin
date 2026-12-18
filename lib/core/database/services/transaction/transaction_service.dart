@@ -6,6 +6,8 @@ import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
 import 'package:monekin/core/models/account/account.dart';
+import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
@@ -65,6 +67,76 @@ class TransactionService {
     return toReturn ? 1 : 0;
   }
 
+  Future<void> saveTransactionWithDetails(
+    TransactionInDB transaction, {
+    required bool isEdit,
+    required List<String> tagIds,
+    PurchaseReceipt? purchaseReceipt,
+  }) {
+    return db.transaction(() async {
+      if (purchaseReceipt != null) {
+        final account =
+            await (db.select(
+                  db.accounts,
+                )..where((account) => account.id.equals(transaction.accountID)))
+                .getSingle();
+        if (transaction.type != TransactionType.expense ||
+            !transaction.value.isFinite ||
+            transaction.value >= 0 ||
+            !purchaseReceipt.amount.isFinite ||
+            purchaseReceipt.amount <= 0 ||
+            purchaseReceipt.currency.code == account.currencyId) {
+          throw ArgumentError('Invalid foreign-currency expense');
+        }
+      }
+
+      if (isEdit) {
+        final updated = await updateTransaction(transaction);
+        if (updated == 0) throw StateError('Transaction could not be updated');
+
+        await (db.delete(
+          db.transactionTags,
+        )..where((tag) => tag.transactionID.equals(transaction.id))).go();
+      } else {
+        await insertTransaction(transaction);
+      }
+
+      await db.batch((batch) {
+        batch.insertAll(db.transactionTags, [
+          for (final tagId in tagIds.toSet())
+            TransactionTag(transactionID: transaction.id, tagID: tagId),
+        ]);
+      });
+
+      if (purchaseReceipt != null) {
+        await db.customUpdate(
+          '''
+          INSERT INTO ferux_transactions
+            (transaction_id, currency_code, original_amount, estimated)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(transaction_id) DO UPDATE SET
+            currency_code = excluded.currency_code,
+            original_amount = excluded.original_amount,
+            estimated = excluded.estimated
+          ''',
+          variables: [
+            Variable.withString(transaction.id),
+            Variable.withString(purchaseReceipt.currency.code),
+            Variable<double>(purchaseReceipt.amount),
+            Variable.withInt(purchaseReceipt.estimatedCharge ? 1 : 0),
+          ],
+          updates: {db.transactions},
+        );
+      } else if (isEdit) {
+        await db.customUpdate(
+          'DELETE FROM ferux_transactions WHERE transaction_id = ?',
+          variables: [Variable.withString(transaction.id)],
+          updates: {db.transactions},
+        );
+      }
+    });
+  }
+
   /// Updates a recurrent transaction to its next payment iteration.
   ///
   /// This function updates a given recurrent transaction by advancing its date
@@ -89,9 +161,16 @@ class TransactionService {
       db.transactions,
     )..where((tbl) => tbl.id.equals(transactionId))).getSingleOrNull();
 
-    final n = await (db.delete(
-      db.transactions,
-    )..where((tbl) => tbl.id.equals(transactionId))).go();
+    final n = await db.transaction(() async {
+      await db.customUpdate(
+        'DELETE FROM ferux_transactions WHERE transaction_id = ?',
+        variables: [Variable.withString(transactionId)],
+      );
+
+      return (db.delete(
+        db.transactions,
+      )..where((tbl) => tbl.id.equals(transactionId))).go();
+    });
 
     db.markTablesUpdated([db.accounts]);
 
@@ -147,7 +226,45 @@ class TransactionService {
           limit: (t, a, accountCurrency, ra, receivingAccountCurrency, c, pc) =>
               Limit(limit ?? -1, offset),
         )
-        .watch();
+        .watch()
+        .asyncMap(_loadPurchaseReceipts);
+  }
+
+  Future<List<MoneyTransaction>> _loadPurchaseReceipts(
+    List<MoneyTransaction> transactions,
+  ) async {
+    final expenses = {
+      for (final transaction in transactions)
+        if (transaction.type == TransactionType.expense)
+          transaction.id: transaction,
+    };
+
+    for (final ids in expenses.keys.slices(500)) {
+      final placeholders = List.filled(ids.length, '?').join(', ');
+      final rows = await db.customSelect('''
+        SELECT receipt.*, currency.name, currency.symbol, currency.decimalPlaces
+        FROM ferux_transactions receipt
+        LEFT JOIN currencies currency ON currency.code = receipt.currency_code
+        WHERE receipt.transaction_id IN ($placeholders)
+        ''', variables: ids.map(Variable.withString).toList()).get();
+
+      for (final row in rows) {
+        final code = row.read<String>('currency_code');
+        expenses[row.read<String>('transaction_id')]!.purchaseReceipt =
+            PurchaseReceipt(
+              amount: row.read<double>('original_amount'),
+              currency: Currency(
+                code: code,
+                name: row.readNullable<String>('name') ?? code,
+                symbol: row.readNullable<String>('symbol') ?? code,
+                decimalPlaces: row.readNullable<int>('decimalPlaces') ?? 2,
+              ),
+              estimatedCharge: row.read<int>('estimated') == 1,
+            );
+      }
+    }
+
+    return transactions;
   }
 
   /// Get transactions from the DB based on some filters.
@@ -400,22 +517,11 @@ class TransactionService {
   }
 
   Stream<MoneyTransaction?> getTransactionById(String id) {
-    return db
-        .getTransactionsWithFullData(
-          predicate:
-              (
-                transaction,
-                account,
-                accountCurrency,
-                receivingAccount,
-                receivingAccountCurrency,
-                c,
-                p6,
-              ) => transaction.id.equals(id),
-          limit: (t, a, accountCurrency, ra, receivingAccountCurrency, c, pc) =>
-              Limit(1, 0),
-        )
-        .watchSingleOrNull();
+    return getTransactionsFromPredicate(
+      predicate: (transaction, a, ac, ra, rac, c, pc) =>
+          transaction.id.equals(id),
+      limit: 1,
+    ).map((transactions) => transactions.firstOrNull);
   }
 
   Stream<bool> checkIfCreateTransactionIsPossible() {

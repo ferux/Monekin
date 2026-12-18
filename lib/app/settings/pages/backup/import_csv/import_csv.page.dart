@@ -88,6 +88,8 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
   List<Tag> defaultTags = [];
 
   CsvParseResult? parseResult;
+  Future<CsvImportPreview>? _preview;
+  final _accountMappings = <CsvAccountReference, String>{};
 
   CsvImportDefaults get _defaults => CsvImportDefaults(
     category: defaultCategory!,
@@ -223,7 +225,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
   bool get _canContinue => switch (stage) {
     _ImportStage.file => csvData != null,
     _ImportStage.columns => mapping.hasValidAmount && defaultCategory != null,
-    _ImportStage.review => parseResult?.transactions.isNotEmpty ?? false,
+    _ImportStage.review => false,
   };
 
   void _goBack() {
@@ -241,9 +243,26 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
 
       if (stage == _ImportStage.columns) {
         parseResult = CsvTransactionParser(mapping).parse(rows);
+        _accountMappings.clear();
+        _refreshPreview();
       }
 
       stage = _ImportStage.values[stage.index + 1];
+    });
+  }
+
+  void _refreshPreview() {
+    _preview = CsvImportService.instance.getPreview(
+      parseResult!.transactions,
+      _defaults,
+      accountMappings: Map.of(_accountMappings),
+    );
+  }
+
+  void _mapAccount(CsvAccountReference reference, String accountId) {
+    setState(() {
+      _accountMappings[reference] = accountId;
+      _refreshPreview();
     });
   }
 
@@ -255,6 +274,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       final inserted = await CsvImportService.instance.importTransactions(
         parseResult!.transactions,
         _defaults,
+        accountMappings: Map.of(_accountMappings),
       );
 
       loadingOverlay.hide();
@@ -265,6 +285,11 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       MonekinSnackbar.success(
         SnackbarParams(t.backup.import.manual_import.success(x: inserted)),
       );
+    } on CsvAccountMappingRequired {
+      loadingOverlay.hide();
+      if (!mounted) return;
+
+      setState(_refreshPreview);
     } catch (e) {
       Logger.printDebug(e);
       loadingOverlay.hide();
@@ -300,17 +325,32 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
                 const SizedBox(width: 8),
               ],
               Expanded(
-                child: FilledButton.icon(
-                  onPressed: _canContinue ? _continue : null,
-                  icon: Icon(
-                    isLast ? Icons.check_rounded : Icons.arrow_forward_rounded,
-                  ),
-                  iconAlignment: isLast
-                      ? IconAlignment.start
-                      : IconAlignment.end,
-                  label: Text(
-                    isLast ? t.backup.import.title : t.ui_actions.continue_text,
-                  ),
+                child: FutureBuilder(
+                  future: isLast ? _preview : null,
+                  builder: (context, snapshot) {
+                    final canImport =
+                        snapshot.connectionState == ConnectionState.done &&
+                        snapshot.data?.requiresAccountMapping == false &&
+                        (snapshot.data?.total ?? 0) > 0;
+                    final enabled = isLast ? canImport : _canContinue;
+
+                    return FilledButton.icon(
+                      onPressed: enabled ? _continue : null,
+                      icon: Icon(
+                        isLast
+                            ? Icons.check_rounded
+                            : Icons.arrow_forward_rounded,
+                      ),
+                      iconAlignment: isLast
+                          ? IconAlignment.start
+                          : IconAlignment.end,
+                      label: Text(
+                        isLast
+                            ? t.backup.import.title
+                            : t.ui_actions.continue_text,
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -382,7 +422,9 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
                   _ImportStage.columns => _buildColumnsStage(context),
                   _ImportStage.review => CsvImportReview(
                     result: parseResult!,
-                    defaults: _defaults,
+                    preview: _preview!,
+                    accountMappings: Map.of(_accountMappings),
+                    onMapAccount: _mapAccount,
                   ),
                 },
               ),

@@ -4,6 +4,8 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:monekin/core/database/ferux/ferux_data.dart';
+import 'package:monekin/core/database/ferux/ferux_migrations.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
 import 'package:monekin/core/database/services/category/category_service.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
@@ -43,7 +45,16 @@ class AppDB extends _$AppDB {
     required this.dbName,
     required this.inMemory,
     required this.logStatements,
-  }) : super(openConnection(dbName, logStatements: logStatements));
+  }) : _importFile = null,
+       super(openConnection(dbName, logStatements: logStatements));
+
+  /// Opens a private working copy of a backup for validation and migration.
+  AppDB.forImport(File file)
+    : dbName = basename(file.path),
+      inMemory = false,
+      logStatements = false,
+      _importFile = file,
+      super(NativeDatabase.createInBackground(file));
 
   /// Overridable with `--dart-define=MONEKIN_DB_NAME=...` so tools (e.g. the
   /// store screenshots script) never touch the user's real database.
@@ -57,21 +68,23 @@ class AppDB extends _$AppDB {
   );
 
   /// Creates an isolated database backed by [executor] (typically
-  /// `NativeDatabase.memory()`) for unit tests. Test databases skip the seeding
-  /// and migration logic in [migration]; only [onCreate] runs, so the schema is
-  /// created empty and foreign keys are left disabled.
+  /// `NativeDatabase.memory()`) for unit tests. Test databases apply the
+  /// Ferux schema without seeding or migrating the upstream schema.
   @visibleForTesting
   AppDB.forTesting(super.executor)
     : dbName = 'test.db',
       inMemory = true,
-      logStatements = false;
+      logStatements = false,
+      _importFile = null;
 
   final String dbName;
   final bool inMemory;
   final bool logStatements;
+  final File? _importFile;
 
   /// Get the path to the app user DB
   Future<String> get databasePath async =>
+      _importFile?.path ??
       join((await getApplicationDocumentsDirectory()).path, dbName);
 
   /// Returns the database file instance
@@ -82,32 +95,9 @@ class AppDB extends _$AppDB {
   Future<void> migrateDB(int from, int to) async {
     Logger.printDebug('Executing migrations from previous version [$from]...');
 
-    await UserSettingService.instance.initializeGlobalStateMap();
-    await AppDataService.instance.initializeGlobalStateMap();
-
-    // Get current database file and create a backup file
-    final dbFile = await getDatabaseFile();
-
-    if (!(await dbFile.exists())) {
-      throw Exception('Database file not found');
-    }
-
-    final backupFile = File(
-      join(
-        dirname(dbFile.path),
-        '${basenameWithoutExtension(dbFile.path)}.pre_migration_v$from.db',
-      ),
-    );
-
-    // A backup from a previous (failed) attempt may still be on disk. On
-    // Windows `File.copy` throws if the destination already exists, so
-    // remove any stale copy first.
-    if (await backupFile.exists()) {
-      await backupFile.delete();
-    }
-
-    await dbFile.copy(backupFile.path);
-    Logger.printDebug('Pre-migration backup created at ${backupFile.path}');
+    final backupFile = _importFile == null
+        ? await _backupBeforeMigration(from)
+        : null;
 
     for (var i = from + 1; i <= to; i++) {
       Logger.printDebug('Migrating database to v$i...');
@@ -160,9 +150,11 @@ class AppDB extends _$AppDB {
 
           // Bump the stored version in the SAME transaction as the schema
           // changes, so version and schema are always consistent.
-          await AppDataService.instance.setItem(
-            AppDataKey.dbVersion,
-            i.toStringAsFixed(0),
+          await into(appData).insertOnConflictUpdate(
+            AppDataData(
+              appDataKey: AppDataKey.dbVersion,
+              appDataValue: i.toString(),
+            ),
           );
         });
       } catch (e, stackTrace) {
@@ -175,7 +167,7 @@ class AppDB extends _$AppDB {
           targetVersion: i,
           cause: e,
           stackTrace: stackTrace,
-          backupPath: await backupFile.exists() ? backupFile.path : null,
+          backupPath: backupFile?.path,
         );
       } finally {
         // Re-enable FK enforcement after the transaction, whatever happened.
@@ -184,11 +176,65 @@ class AppDB extends _$AppDB {
     }
 
     // Clean up the backup file if the migration was successful
+    await backupFile?.delete();
+
+    Logger.printDebug('Migration completed!');
+  }
+
+  Future<File> _backupBeforeMigration(int previousVersion) async {
+    final path = await databasePath;
+    final backupFile = File(
+      join(
+        dirname(path),
+        '${basenameWithoutExtension(path)}.pre_migration_v$previousVersion.db',
+      ),
+    );
+
     if (await backupFile.exists()) {
       await backupFile.delete();
     }
 
-    Logger.printDebug('Migration completed!');
+    await customStatement('VACUUM INTO ?', [backupFile.path]);
+    Logger.printDebug('Pre-migration backup created at ${backupFile.path}');
+
+    return backupFile;
+  }
+
+  Future<void> validateImport() async {
+    final nativeVersion = await customSelect('PRAGMA user_version')
+        .map((row) => row.read<int>('user_version'))
+        .getSingle();
+    if (nativeVersion != schemaVersion) {
+      throw StateError(
+        'The selected database has an unexpected schema version.',
+      );
+    }
+
+    final result = await customSelect('PRAGMA quick_check').getSingle();
+    if (result.read<String>('quick_check') != 'ok' ||
+        (await customSelect('PRAGMA foreign_key_check').get()).isNotEmpty) {
+      throw StateError('The selected database failed its integrity check.');
+    }
+
+    for (final table in allTables) {
+      final columns = table.$columns.map((column) => 'source."${column.name}"');
+      await customSelect(
+        'SELECT ${columns.join(', ')} '
+        'FROM "${table.actualTableName}" AS source LIMIT 0',
+      ).get();
+    }
+
+    await customSelect(
+      'SELECT card_last_four, include_in_available FROM ferux_accounts LIMIT 0',
+    ).get();
+    await customSelect(
+      'SELECT currency_code, original_amount, estimated '
+      'FROM ferux_transactions LIMIT 0',
+    ).get();
+
+    // Decode the settings that the app reloads immediately after restore.
+    await select(userSettings).get();
+    await select(appData).get();
   }
 
   @override
@@ -198,15 +244,24 @@ class AppDB extends _$AppDB {
   MigrationStrategy get migration {
     return MigrationStrategy(
       beforeOpen: (details) async {
-        // Test databases are created empty (schema only) and skip all seeding,
-        // versioning and migration logic.
-        if (inMemory) return;
+        if (inMemory) {
+          await migrateFerux(
+            this,
+            loadMigration: (version) =>
+                File(feruxMigrationPath(version)).readAsString(),
+          );
+          return;
+        }
+
+        if ((details.versionBefore ?? 0) > schemaVersion) {
+          throw StateError('The database requires a newer Monekin version.');
+        }
 
         Logger.printDebug(
           'DB found! Version ${details.versionNow} (previous was ${details.versionBefore}). Path to DB -> ${await databasePath}',
         );
 
-        if (details.wasCreated) {
+        if (details.wasCreated && _importFile == null) {
           Logger.printDebug('Executing seeders... Populating the database...');
 
           try {
@@ -231,11 +286,16 @@ class AppDB extends _$AppDB {
 
         await customStatement('PRAGMA foreign_keys = ON');
 
-        final dbVersion = int.parse(
-          (await AppDataService.instance
-              .getAppDataItem(AppDataKey.dbVersion)
-              .first)!,
-        );
+        final versionRow =
+            await (select(appData)..where(
+                  (row) => row.appDataKey.equalsValue(AppDataKey.dbVersion),
+                ))
+                .getSingle();
+        final dbVersion = int.parse(versionRow.appDataValue!);
+
+        if (dbVersion > schemaVersion) {
+          throw StateError('The database requires a newer Monekin version.');
+        }
 
         if (dbVersion < schemaVersion) {
           await migrateDB(dbVersion, schemaVersion);
@@ -244,11 +304,26 @@ class AppDB extends _$AppDB {
         // Seed the built-in classification taxonomies when missing. This
         // single call covers both fresh installs and databases that just
         // gained the taxonomy tables via a migration (it no-ops otherwise).
-        await TaxonomyService.instance.ensureSeeded();
+        await TaxonomyService.forDatabase(this).ensureSeeded();
+
+        await migrateFerux(this);
+        await transaction(() => deleteOrphanedFeruxData(this));
 
         Logger.printDebug('DB Opened!');
       },
       onCreate: (m) async {
+        if (_importFile != null) {
+          final appDataTables = await customSelect(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'appData'",
+          ).get();
+
+          if (appDataTables.isEmpty) {
+            throw StateError('The selected file is not a Monekin database.');
+          }
+
+          return;
+        }
+
         Logger.printDebug('Creating database tables...');
 
         // Create all tables from `sql/initial/tables.drift`. We have also the schema in SQLite format in the assets folder

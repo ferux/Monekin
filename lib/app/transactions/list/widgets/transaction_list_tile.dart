@@ -99,6 +99,50 @@ class TransactionListTile extends StatelessWidget {
       !showPeriodicityInfo &&
       transaction.nextPayStatus == NextPayStatus.delayed;
 
+  Widget _amount(BuildContext context, double value) {
+    final theme = Theme.of(context);
+    final isVoided = transaction.status == TransactionStatus.voided;
+    final amount = CurrencyDisplayer(
+      amountToConvert: value,
+      currency: transaction.account.currency,
+      integerStyle: TextStyle(
+        color: isVoided
+            ? Colors.grey.shade400
+            : transaction.isIncomeOrExpense
+            ? transaction.type.color(context)
+            : null,
+        decoration: isVoided ? TextDecoration.lineThrough : null,
+        fontWeight: FontWeight.bold,
+      ),
+    );
+
+    final receipt = transaction.purchaseReceipt;
+    if (receipt == null || showPeriodicityInfo) return amount;
+
+    final t = Translations.of(context).ferux_fx;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (receipt.estimatedCharge)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Tooltip(message: t.estimated_charge, child: const Text('≈')),
+              Flexible(child: amount),
+            ],
+          )
+        else
+          amount,
+        CurrencyDisplayer(
+          amountToConvert: receipt.amount,
+          currency: receipt.currency.copyWith(symbol: receipt.currency.code),
+          integerStyle: theme.textTheme.labelSmall!,
+        ),
+      ],
+    );
+  }
+
   /// Small icon displayed next to the title. Recurrency rules always show the
   /// repeat icon: their status describes the transaction that will be created
   /// when the payment is accepted, not the rule itself, so displaying it here
@@ -312,7 +356,7 @@ class TransactionListTile extends StatelessWidget {
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        transaction.account.name,
+                        transaction.account.label(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelLarge,
@@ -343,22 +387,7 @@ class TransactionListTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CurrencyDisplayer(
-                      amountToConvert: transaction.value,
-                      currency: transaction.account.currency,
-                      integerStyle: TextStyle(
-                        color: transaction.status == TransactionStatus.voided
-                            ? Colors.grey.shade400
-                            : transaction.isIncomeOrExpense
-                            ? transaction.type.color(context)
-                            : null,
-                        decoration:
-                            transaction.status == TransactionStatus.voided
-                            ? TextDecoration.lineThrough
-                            : null,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    _amount(context, transaction.value),
                     Text(
                       DateFormat.Hm().format(transaction.date),
                       style: Theme.of(context).textTheme.labelSmall!.copyWith(
@@ -419,24 +448,13 @@ class TransactionListTile extends StatelessWidget {
               ],
             ),
           ),
-          CurrencyDisplayer(
-            amountToConvert: periodicityInfo != null
+          _amount(
+            context,
+            periodicityInfo != null
                 ? transaction.getUnifiedMoneyForAPeriod(
                     periodicity: periodicityInfo!,
                   )
                 : transaction.value,
-            currency: transaction.account.currency,
-            integerStyle: TextStyle(
-              color: transaction.status == TransactionStatus.voided
-                  ? Colors.grey.shade400
-                  : transaction.isIncomeOrExpense
-                  ? transaction.type.color(context)
-                  : null,
-              decoration: transaction.status == TransactionStatus.voided
-                  ? TextDecoration.lineThrough
-                  : null,
-              fontWeight: FontWeight.bold,
-            ),
           ),
         ],
       ),
@@ -472,7 +490,7 @@ class TransactionListTile extends StatelessWidget {
                           secondaryColor: Colors.transparent,
                           padding: 0,
                         ),
-                        Text(transaction.account.name),
+                        Text(transaction.account.label()),
                       ],
 
                       if (showDateTime && !showPeriodicityInfo) ...[

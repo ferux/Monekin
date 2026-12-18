@@ -1,4 +1,27 @@
 {
+  "FERUX_ACCOUNTS": {
+    "card": "Card",
+    "card_description": "A money account with a card ending you can search for",
+    "last_four": "Last four digits",
+    "invalid_last_four": "Enter exactly four digits",
+    "include_in_available": "Include in available money",
+    "save_error": "Couldn't save the account",
+    "csv_map_account": "Choose an account for {{name}}",
+    "csv_name_conflict": "The file uses the same full account name more than once for different groups. Change the name {{name}} for one of those accounts in the CSV.",
+    "csv_preview_error": "Couldn't prepare the CSV preview"
+  },
+  "FERUX_FX": {
+    "account_charge": "Account charge",
+    "add_purchase_currency": "Add purchase currency",
+    "confirm_charge": "Confirm charge",
+    "enter_charge": "Enter the amount charged to the account.",
+    "enter_charge_manually": "No usable rate for this purchase date. Enter the account charge manually.",
+    "enter_purchase_amount": "Enter the amount in the purchase currency.",
+    "estimate_charge": "Estimate charge",
+    "estimated_charge": "Estimated account charge",
+    "purchase_amount": "Purchase amount",
+    "remove_purchase_currency": "Remove purchase currency"
+  },
   "UI-ACTIONS": {
     "cancel": "Cancel",
     "confirm": "Confirm",
@@ -852,6 +875,11 @@
     "empty": "Add exchange rates here so that if you have accounts in currencies other than your base currency our charts are more accurate",
     "select-a-currency": "Select a currency",
     "search": "Search by name or by currency code"
+  },
+  "VACATION": {
+    "title": "Vacation mode",
+    "description": "Choose a tag to add to new one-time expenses. You can remove it from any purchase.",
+    "stop": "Turn off vacation mode"
   },
   "TAGS": {
     "display": {

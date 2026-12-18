@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:collection/collection.dart';
-import 'package:drift/drift.dart' as drift;
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/account_form.dart';
 import 'package:monekin/app/accounts/details/account_details.dart';
@@ -27,6 +26,7 @@ class AllAccountsPage extends StatefulWidget {
 
 class _AllAccountsPageState extends State<AllAccountsPage> {
   String searchQuery = '';
+  late final _accounts = AccountService.instance.getAccounts();
 
   final ScrollController _scrollController = ScrollController();
 
@@ -72,15 +72,15 @@ class _AllAccountsPageState extends State<AllAccountsPage> {
         onAddPressed: _onAddPressed,
         addText: t.account.form.create,
         child: StreamBuilder(
-          stream: AccountService.instance.getAccounts(
-            predicate: (acc, curr) => acc.name.contains(searchQuery),
-          ),
+          stream: _accounts,
           builder: (context, snapshot) {
             if (!snapshot.hasData) {
               return const LinearProgressIndicator();
             }
 
-            final accounts = snapshot.data!;
+            final accounts = snapshot.data!
+                .where((account) => account.matchesSearch(searchQuery))
+                .toList();
 
             if (accounts.isEmpty) {
               return NoResults(
@@ -123,7 +123,7 @@ class _AllAccountsPageState extends State<AllAccountsPage> {
                       children: [
                         Flexible(
                           child: Text(
-                            account.name,
+                            account.label(),
                             softWrap: false,
                             overflow: TextOverflow.fade,
                           ),
@@ -141,7 +141,7 @@ class _AllAccountsPageState extends State<AllAccountsPage> {
                       tag: 'all-accounts-page__account-icon-${account.id}',
                       child: account.displayIcon(context),
                     ),
-                    subtitle: Text(account.type.title(context)),
+                    subtitle: Text(account.formType.title(context)),
                   ),
                 );
               },

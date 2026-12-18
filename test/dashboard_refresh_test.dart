@@ -5,13 +5,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/home/widgets/dashboard_balance_chart.dart';
+import 'package:monekin/app/home/widgets/dashboard_balance_scope.dart';
+import 'package:monekin/app/home/widgets/vacation_mode_button.dart';
 import 'package:monekin/app/layout/page_switcher.dart';
 import 'package:monekin/app/stats/widgets/movements_distribution/pie_chart_by_categories.dart';
+import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
+import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
+import 'package:monekin/core/models/date-utils/periodicity.dart';
+import 'package:monekin/core/models/tags/tag.dart';
+import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
 import 'package:monekin/core/presentation/widgets/evolution_charts/evolution_card.dart';
@@ -277,5 +285,161 @@ void main() {
       await tester.pumpAndSettle();
     },
     variant: TargetPlatformVariant({TargetPlatform.windows}),
+  );
+
+  testWidgets('choose and disable a trip tag from the mobile dashboard', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final service = TagService.instance;
+    final tag = Tag(id: 'test-trip', name: 'Beach trip', color: '#4385be');
+    await tester.runAsync(() => service.insertTag(tag));
+    addTearDown(() => service.deleteTag(tag.id));
+
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: ThemeData(
+            colorScheme: scheme,
+            extensions: [AppColors.fromColorScheme(scheme)],
+          ),
+          home: const Scaffold(body: Center(child: VacationModeButton())),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip(t.vacation.title));
+    await waitUntil(tester, () => find.text(tag.name).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(tag.name));
+    await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(find.text(tag.name), findsOneWidget);
+
+    await tester.tap(find.byTooltip(t.vacation.stop));
+    await waitUntil(tester, () => find.byType(InputChip).evaluate().isEmpty);
+    expect(await tester.runAsync(() => service.watchVacationTag().first), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  test(
+    'a vacation follows entry time and only tags new one-time expenses',
+    () async {
+      final service = TagService.instance;
+      final tag = Tag(id: 'holiday', name: 'Holiday', color: '#4385be');
+      await service.insertTag(tag);
+      addTearDown(() => service.deleteTag(tag.id));
+      await service.setVacationTag(tag);
+
+      final form = TransactionFormController(mode: TransactionType.expense)
+        ..initialize();
+      addTearDown(form.dispose);
+      await form.waitForFormDefaults();
+      form.setDate(DateTime(2019));
+      expect(form.tags.map((t) => t.id), [tag.id]);
+      expect(form.reusableTagIds, isEmpty);
+
+      form.onTransactionTypeChanged(TransactionType.transfer);
+      expect(form.tags, isEmpty);
+      form.onTransactionTypeChanged(TransactionType.expense);
+      form.setRecurrency(
+        const RecurrencyData.infinite(intervalPeriod: Periodicity.month),
+      );
+      expect(form.tags, isEmpty);
+      form.setRecurrency(const RecurrencyData.noRepeat());
+      expect(form.tags.single.id, tag.id);
+      form.removeTag(tag);
+      expect(form.tags, isEmpty);
+      expect((await service.watchVacationTag().first)?.id, tag.id);
+
+      await service.setVacationTag(null);
+      final nextForm = TransactionFormController(mode: TransactionType.expense)
+        ..initialize();
+      addTearDown(nextForm.dispose);
+      await nextForm.waitForFormDefaults();
+      expect(nextForm.tags, isEmpty);
+    },
+  );
+
+  test(
+    'excluded reserves reduce available balance while capital is preserved',
+    () async {
+      final accountService = AccountService.instance;
+      final date = DateTime.now();
+      const available = DashboardBalanceScope.available;
+      const netWorth = DashboardBalanceScope.netWorth;
+      final originalCapital = await netWorth.watchBalance().first;
+      final originalAvailable = await available.watchBalance().first;
+
+      for (final (id, openingBalance, included) in [
+        ('working-account', 10000.0, true),
+        ('excluded-reserve', 0.0, false),
+      ]) {
+        await accountService.insertAccount(
+          Account(
+            id: id,
+            name: id,
+            iniValue: openingBalance,
+            date: date.subtract(const Duration(days: 1)),
+            type: AccountType.money,
+            iconId: 'wallet',
+            displayOrder: 0,
+            includeInAvailable: included,
+            currency: const CurrencyInDB(
+              code: 'EUR',
+              symbol: '€',
+              name: 'Euro',
+              decimalPlaces: 2,
+              isDefault: true,
+              type: 0,
+            ),
+          ),
+        );
+      }
+
+      expect(await available.watchBalance().first, originalAvailable + 10000);
+      final afterTransfer = available.watchBalance().firstWhere(
+        (value) => value == originalAvailable + 5000,
+      );
+      await db
+          .into(db.transactions)
+          .insert(
+            TransactionInDB(
+              id: 'transfer-to-reserve',
+              accountID: 'working-account',
+              receivingAccountID: 'excluded-reserve',
+              date: date,
+              value: 5000,
+              type: TransactionType.transfer,
+              isHidden: false,
+            ),
+          );
+      expect(await afterTransfer, originalAvailable + 5000);
+      expect(await netWorth.watchBalance().first, originalCapital + 10000);
+
+      final noAvailableBalance = available.watchBalance().firstWhere(
+        (value) => value == 0,
+      );
+      final accounts = await accountService.getAccounts().first;
+      await db.transaction(() async {
+        for (final account in accounts) {
+          await accountService.updateAccount(
+            Account.fromDB(
+              account,
+              account.currency,
+              includeInAvailable: false,
+            ),
+          );
+        }
+      });
+      expect(await noAvailableBalance, 0);
+      expect(await netWorth.watchBalance().first, originalCapital + 10000);
+    },
   );
 }

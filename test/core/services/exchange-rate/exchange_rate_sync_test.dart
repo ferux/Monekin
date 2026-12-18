@@ -77,6 +77,73 @@ void main() {
       ..addAll(previousSettings);
   });
 
+  test(
+    'receipt conversion uses the latest quote at the purchase date',
+    () async {
+      await save('usd-today', 'USD', today, 1.4);
+      final yesterday = today.subtract(const Duration(days: 1));
+
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+          date: yesterday,
+        ),
+        1.1,
+      );
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'EUR',
+          toCurrency: 'USD',
+          date: today,
+        ),
+        closeTo(1 / 1.4, 1e-10),
+      );
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: yesterday,
+        ),
+        closeTo(1.1 / 0.8, 1e-10),
+      );
+    },
+  );
+
+  test(
+    'receipt conversion requires valid quotes for both foreign currencies',
+    () async {
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: today.subtract(const Duration(days: 2)),
+        ),
+        isNull,
+      );
+
+      await save('gbp-today', 'GBP', today, 0);
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: today,
+        ),
+        isNull,
+      );
+
+      await db.delete(db.userSettings).go();
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+          date: today,
+        ),
+        isNull,
+      );
+    },
+  );
+
   test('pending old-base quotes cannot repopulate cleared rates', () async {
     final started = Completer<void>();
     final response = Completer<http.Response>();

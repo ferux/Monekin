@@ -86,7 +86,7 @@ class _AccountSnapshotsPageState extends State<AccountSnapshotsPage> {
             children: [
               ListTileField(
                 title: t.general.account,
-                subtitle: account.name,
+                subtitle: account.label(),
                 leading: account.displayIcon(context),
                 trailing: const Icon(Icons.expand_more_rounded),
                 onTap: () => unawaited(_selectAccount(context)),
@@ -597,7 +597,7 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
           ? t.assets.holdings.edit_snapshot
           : t.assets.holdings.snapshots.update_positions,
       subtitle: Text(
-        '${widget.account.name} · ${t.assets.holdings.snapshots.full_portfolio}',
+        '${widget.account.label()} · ${t.assets.holdings.snapshots.full_portfolio}',
       ),
       appBarActions: [
         IconButton(

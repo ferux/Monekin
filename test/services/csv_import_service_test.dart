@@ -9,6 +9,24 @@ import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/services/csv_import/csv_transaction_parser.dart';
 
+const _usd = CurrencyInDB(
+  code: 'USD',
+  symbol: r'$',
+  name: 'US Dollar',
+  decimalPlaces: 2,
+  isDefault: true,
+  type: 0,
+);
+
+const _eur = CurrencyInDB(
+  code: 'EUR',
+  symbol: '€',
+  name: 'Euro',
+  decimalPlaces: 2,
+  isDefault: true,
+  type: 0,
+);
+
 void main() {
   late AppDB db;
   late CsvImportService service;
@@ -113,6 +131,104 @@ void main() {
     expect(transfer.value, 25);
     expect(transfer.valueInDestiny, 24);
   });
+
+  test(
+    'imports full grouped names and the currencies of new accounts',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      await db.into(db.currencies).insert(_eur);
+
+      final transfer = ParsedCsvTransaction(
+        type: TransactionType.transfer,
+        date: DateTime(2025, 1, 1),
+        amount: 25,
+        accountName: 'Bank.A.Main',
+        accountGroupName: 'Bank.A',
+        accountCurrency: 'EUR',
+        receivingAccountName: 'Bank B.Main',
+        receivingAccountGroupName: 'Bank B',
+        receivingAccountCurrency: 'USD',
+        valueInDestiny: 24,
+      );
+
+      expect(await service.importTransactions([transfer], defaults), 1);
+      expect(await service.importTransactions([transfer], defaults), 1);
+
+      final accounts = {
+        for (final a in await db.select(db.accounts).get()) a.name: a,
+      };
+      expect(accounts, hasLength(2));
+      expect(accounts['Bank.A.Main']!.groupName, 'Bank.A');
+      expect(accounts['Bank.A.Main']!.currencyId, 'EUR');
+      expect(accounts['Bank B.Main']!.groupName, 'Bank B');
+      expect(accounts['Bank B.Main']!.currencyId, 'USD');
+
+      for (final operation in await db.select(db.transactions).get()) {
+        expect(operation.accountID, accounts['Bank.A.Main']!.id);
+        expect(operation.receivingAccountID, accounts['Bank B.Main']!.id);
+        expect(operation.valueInDestiny, 24);
+      }
+    },
+  );
+
+  test(
+    'requires an explicit mapping for ambiguous legacy short names',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+
+      for (final (id, name, groupName) in [
+        ('legacy', 'Main', 'Bank A'),
+        ('grouped', 'Bank B.Main', 'Bank B'),
+      ]) {
+        await db
+            .into(db.accounts)
+            .insert(
+              AccountInDB(
+                id: id,
+                name: name,
+                groupName: groupName,
+                displayOrder: 0,
+                iniValue: 0,
+                date: DateTime(2024),
+                type: AccountType.money,
+                isSaving: false,
+                trackingMode: AccountTrackingMode.transactions,
+                iconId: 'wallet',
+                currencyId: 'USD',
+              ),
+            );
+      }
+
+      final rows = [
+        expense(0, account: 'Main'),
+        expense(1, account: 'Bank A.Main'),
+      ];
+      const reference = (name: 'Main', groupName: null);
+      final preview = await service.getPreview(rows, defaults);
+      expect(preview.requiresAccountMapping, isTrue);
+      expect(
+        preview.accountChoices[reference]!.map((a) => a.id),
+        unorderedEquals(['legacy', 'grouped']),
+      );
+      await expectLater(
+        service.importTransactions(rows, defaults),
+        throwsA(isA<CsvAccountMappingRequired>()),
+      );
+      expect(await db.select(db.transactions).get(), isEmpty);
+
+      expect(
+        await service.importTransactions(
+          rows,
+          defaults,
+          accountMappings: const {reference: 'grouped'},
+        ),
+        2,
+      );
+      final transactions = (await db.select(db.transactions).get())
+        ..sort((a, b) => a.date.compareTo(b.date));
+      expect(transactions.map((tr) => tr.accountID), ['grouped', 'legacy']);
+    },
+  );
 
   test(
     'imports nothing for a transfer that the default account empties',

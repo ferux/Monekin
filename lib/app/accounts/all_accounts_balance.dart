@@ -311,10 +311,12 @@ class _AccountBalanceTile extends StatelessWidget {
   const _AccountBalanceTile({
     required this.accountWithMoney,
     required this.totalMoney,
+    this.showGroup = true,
   });
 
   final AccountWithMoney accountWithMoney;
   final double totalMoney;
+  final bool showGroup;
 
   @override
   Widget build(BuildContext context) {
@@ -333,7 +335,7 @@ class _AccountBalanceTile extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  accountWithMoney.account.name,
+                  accountWithMoney.account.label(showGroup: showGroup),
                   softWrap: false,
                   overflow: TextOverflow.fade,
                 ),
@@ -439,6 +441,7 @@ class _GroupBalanceTileState extends State<_GroupBalanceTile> {
                   _AccountBalanceTile(
                     accountWithMoney: item,
                     totalMoney: widget.totalMoney,
+                    showGroup: false,
                   ),
               ],
             ),

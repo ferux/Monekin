@@ -1,4 +1,6 @@
-import 'package:drift/drift.dart' as drift;
+import 'dart:async';
+
+import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/app/accounts/account_type_selector.dart';
@@ -52,6 +54,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _groupController = TextEditingController();
+  final TextEditingController _cardDigitsController = TextEditingController();
   final FocusNode _groupFocusNode = FocusNode();
 
   /// The group names already in use, offered as autocomplete suggestions.
@@ -73,30 +76,54 @@ class _AccountFormPageState extends State<AccountFormPage> {
     text: '0',
   );
 
-  AccountType _type = AccountType.money;
+  AccountFormType _formType = AccountFormType.money;
+  AccountType get _type => _formType.accountType;
+
   bool _isSaving = false;
+  bool _includeInAvailable = true;
+  bool _submitting = false;
   AccountTrackingMode _trackingMode = AccountTrackingMode.transactions;
   SupportedIcon _icon = SupportedIconService.instance.defaultSupportedIcon;
   Color _color = ColorHex.get(defaultColorPickerOptions.randomItem());
   Currency? _currency;
   Currency? _userPrCurrency;
 
-  late final Account? _accountToEdit;
+  Account? _accountToEdit;
 
   DateTime _openingDate = DateTime.now();
   DateTime? _closeDate;
 
   Future<void> submitForm() async {
+    if (_submitting || _currency == null) return;
+
+    final t = Translations.of(context);
+    setState(() => _submitting = true);
+
+    try {
+      if (await _saveAccount() && mounted) RouteUtils.popRoute();
+    } on AccountNameConflict {
+      MonekinSnackbar.error(
+        SnackbarParams.fromError(t.account.form.already_exists),
+      );
+    } catch (_) {
+      MonekinSnackbar.error(SnackbarParams(t.ferux_accounts.save_error));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<bool> _saveAccount() async {
     final t = Translations.of(context);
     final accountService = AccountService.instance;
+    final existingAccount = _accountToEdit;
 
     double iniValue;
-    if (_accountToEdit != null) {
+    if (existingAccount != null) {
       // Check if there are transactions before the opening date of the account:
       if ((await TransactionService.instance
               .getTransactions(
                 filters: TransactionFilterSet(
-                  accountsIDs: [_accountToEdit.id],
+                  accountsIDs: [existingAccount.id],
                   maxDate: _openingDate,
                 ),
                 limit: 2,
@@ -107,27 +134,31 @@ class _AccountFormPageState extends State<AccountFormPage> {
           SnackbarParams(t.account.form.tr_before_opening_date),
         );
 
-        return;
+        return false;
       }
 
-      iniValue = _accountToEdit.iniValue;
+      iniValue = existingAccount.iniValue;
     } else {
       iniValue = double.parse(_balanceController.text);
     }
 
     // Accounts are grouped by an exact match of this text, so a stray space
     // would silently create a group of its own.
-    final groupName = _groupController.text.trim();
-
-    Account accountToSubmit = Account(
-      id: _accountToEdit?.id ?? generateUUID(),
-      name: _nameController.text,
-      groupName: groupName.isEmpty ? null : groupName,
-      displayOrder: _accountToEdit?.displayOrder ?? 10,
+    final groupText = _groupController.text.trim();
+    final groupName = groupText.isEmpty ? null : groupText;
+    final accountToSubmit = Account(
+      id: existingAccount?.id ?? generateUUID(),
+      name: buildGroupedAccountName(_nameController.text.trim(), groupName),
+      groupName: groupName,
+      displayOrder: existingAccount?.displayOrder ?? 10,
       iniValue: iniValue,
       date: _openingDate,
       closingDate: _closeDate,
       type: _type,
+      cardLastFour: _formType == AccountFormType.card
+          ? _cardDigitsController.text
+          : null,
+      includeInAvailable: _includeInAvailable,
       isSaving: _type == AccountType.money ? _isSaving : false,
       trackingMode: _type == AccountType.investment
           ? _trackingMode
@@ -140,63 +171,39 @@ class _AccountFormPageState extends State<AccountFormPage> {
       swift: _swiftController.text.isEmpty ? null : _swiftController.text,
     );
 
-    // Check for accounts with same names before continue:
-    if (_accountToEdit == null || _accountToEdit.name != accountToSubmit.name) {
-      final db = AppDB.instance;
-      final query = db.select(db.accounts)
-        ..addColumns([db.accounts.id.count()])
-        ..where((tbl) => tbl.name.isValue(_nameController.text));
-
-      if (await query.watchSingleOrNull().first != null) {
-        MonekinSnackbar.error(
-          SnackbarParams.fromError(
-            t.account.form.already_exists,
-            duration: const Duration(seconds: 6),
-          ),
-        );
-
-        return;
-      }
+    if (existingAccount == null) {
+      await accountService.insertAccount(accountToSubmit);
+      return true;
     }
 
-    if (_accountToEdit != null) {
-      // Each tracking mode reads positions from a different source (trades vs.
-      // portfolio snapshots). Holdings mode also takes cash from the snapshot,
-      // so the current cash is written into it as well.
-      if (accountToSubmit.trackingMode != _accountToEdit.trackingMode) {
+    return AppDB.instance.transaction(() async {
+      if (accountToSubmit.trackingMode != existingAccount.trackingMode) {
         await HoldingService.instance.convertTrackingMode(
           accountId: accountToSubmit.id,
           to: accountToSubmit.trackingMode,
           anchorTradeTitle: t.assets.holdings.opening_position,
           snapshotCash: await accountService
-              .getAccountCash(account: _accountToEdit)
+              .getAccountCash(account: existingAccount)
               .first,
         );
       }
 
-      await accountService
-          .updateAccount(accountToSubmit)
-          .then((value) => {RouteUtils.popRoute()});
-    } else {
-      await accountService
-          .insertAccount(accountToSubmit)
-          .then((value) => {RouteUtils.popRoute()});
-    }
+      return accountService.updateAccount(accountToSubmit);
+    });
   }
 
   @override
   void initState() {
     super.initState();
 
-    _accountToEdit = widget.account;
-
-    if (_accountToEdit != null) {
-      _fillForm();
-    }
+    final editingId = widget.account?.id;
+    if (editingId != null) unawaited(_loadAccount(editingId));
 
     CurrencyService.instance.ensureAndGetPreferredCurrency().first.then((
       value,
     ) {
+      if (!mounted) return;
+
       setState(() {
         if (widget.account == null) {
           _currency = value;
@@ -230,7 +237,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
   /// When creating an account and the user hasn't customized the icon/color
   /// yet, adopt them from the first account of the chosen group.
   void _adoptGroupStyleIfUntouched() {
-    if (_accountToEdit != null || _iconOrColorTouched) return;
+    if (widget.account != null || _iconOrColorTouched) return;
 
     final accounts = _accountsByGroup[_groupController.text.trim()];
     if (accounts == null) return;
@@ -243,42 +250,29 @@ class _AccountFormPageState extends State<AccountFormPage> {
     });
   }
 
-  void _fillForm() {
-    if (_accountToEdit == null) return;
+  Future<void> _loadAccount(String id) async {
+    final account = await AccountService.instance.getAccountById(id).first;
+    if (!mounted || account == null) return;
 
-    final accountService = AccountService.instance;
+    _nameController.text = account.shortName;
+    _groupController.text = account.groupName ?? '';
+    _cardDigitsController.text = account.cardLastFour ?? '';
+    _ibanController.text = account.iban ?? '';
+    _swiftController.text = account.swift ?? '';
+    _textController.text = account.description ?? '';
 
-    _nameController.text = _accountToEdit.name;
-    _groupController.text = _accountToEdit.groupName ?? '';
-    _ibanController.text = _accountToEdit.iban ?? '';
-    _swiftController.text = _accountToEdit.swift ?? '';
-    _textController.text = _accountToEdit.description ?? '';
-
-    _openingDate = _accountToEdit.date;
-    _closeDate = _accountToEdit.closingDate;
-
-    _type = _accountToEdit.type;
-    _isSaving = _accountToEdit.isSaving;
-    _trackingMode = _accountToEdit.trackingMode;
-
-    accountService.getAccountMoney(account: _accountToEdit).first.then((value) {
-      setState(() {
-        _color = _accountToEdit.getComputedColor(context);
-      });
+    setState(() {
+      _accountToEdit = account;
+      _openingDate = account.date;
+      _closeDate = account.closingDate;
+      _formType = account.formType;
+      _isSaving = account.isSaving;
+      _includeInAvailable = account.includeInAvailable;
+      _trackingMode = account.trackingMode;
+      _color = account.getComputedColor(context);
+      _icon = account.icon;
+      _currency = Currency.fromDB(currencyInDB: account.currency);
     });
-
-    _icon = _accountToEdit.icon;
-
-    CurrencyService.instance
-        .getCurrencyByCode(_accountToEdit.currency.code)
-        .first
-        .then((value) {
-          setState(() {
-            _currency = value;
-          });
-        });
-
-    setState(() {});
   }
 
   @override
@@ -286,6 +280,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
     _nameController.dispose();
     _groupController.removeListener(_adoptGroupStyleIfUntouched);
     _groupController.dispose();
+    _cardDigitsController.dispose();
     _groupFocusNode.dispose();
     _balanceController.dispose();
     _textController.dispose();
@@ -306,13 +301,13 @@ class _AccountFormPageState extends State<AccountFormPage> {
     final field = Builder(
       builder: (context) => ListTileField(
         leading: Icon(
-          _type.icon,
+          _formType.icon,
           color: locked
               ? Theme.of(context).disabledColor
               : Theme.of(context).colorScheme.primary,
         ),
         title: t.account.types.title,
-        subtitle: _type.title(context),
+        subtitle: _formType.title(context),
         trailing: locked
             ? Tooltip(
                 message: t.account.types.locked_warn,
@@ -326,11 +321,11 @@ class _AccountFormPageState extends State<AccountFormPage> {
             : () async {
                 final selected = await showAccountTypeSelector(
                   context,
-                  selectedType: _type,
+                  selectedType: _formType,
                 );
 
-                if (selected != null) {
-                  setState(() => _type = selected);
+                if (selected != null && mounted) {
+                  setState(() => _formType = selected);
                 }
               },
       ),
@@ -349,11 +344,11 @@ class _AccountFormPageState extends State<AccountFormPage> {
       PersistentFooterButton(
         child: FilledButton.icon(
           style: getMediumButtonStyle(context),
-          onPressed: () {
-            if (_formKey.currentState!.validate()) {
-              submitForm();
-            }
-          },
+          onPressed: _submitting || _currency == null
+              ? null
+              : () async {
+                  if (_formKey.currentState!.validate()) await submitForm();
+                },
           icon: const Icon(Icons.save),
           label: Text(pageTitle),
         ),
@@ -393,7 +388,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
                         hintText: t.account.form.name_placeholder,
                       ),
                       validator: (value) =>
-                          fieldValidator(value, isRequired: true),
+                          fieldValidator(value?.trim(), isRequired: true),
                       autovalidateMode: AutovalidateMode.onUserInteraction,
                       textInputAction: TextInputAction.next,
                     ),
@@ -601,6 +596,27 @@ class _AccountFormPageState extends State<AccountFormPage> {
                           ),
                   );
 
+                  if (_formType == AccountFormType.card) {
+                    add(
+                      TextFormField(
+                        controller: _cardDigitsController,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        decoration: InputDecoration(
+                          labelText: t.ferux_accounts.last_four,
+                        ),
+                        validator: (value) =>
+                            RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
+                            ? null
+                            : t.ferux_accounts.invalid_last_four,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
+                        textInputAction: TextInputAction.next,
+                      ),
+                    );
+                  }
+
                   // Savings flag (only relevant for money accounts)
                   if (_type == AccountType.money) {
                     formChildren.add(
@@ -613,6 +629,15 @@ class _AccountFormPageState extends State<AccountFormPage> {
                       ),
                     );
                     formChildren.add(const SizedBox(height: 12));
+                    add(
+                      SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        value: _includeInAvailable,
+                        onChanged: (value) =>
+                            setState(() => _includeInAvailable = value),
+                        title: Text(t.ferux_accounts.include_in_available),
+                      ),
+                    );
                   }
 
                   // Tracking mode (only relevant for investment accounts)
@@ -684,7 +709,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
                               });
                             },
                           ),
-                          if (_accountToEdit != null && _accountToEdit.isClosed)
+                          if (_accountToEdit?.isClosed == true)
                             DateTimeFormField(
                               decoration: InputDecoration(
                                 suffixIcon: const Icon(Icons.event),
@@ -700,38 +725,39 @@ class _AccountFormPageState extends State<AccountFormPage> {
                                 });
                               },
                             ),
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              TextFormField(
-                                controller: _ibanController,
-                                decoration: InputDecoration(
-                                  labelText: t.account.form.iban,
-                                  border: appInputBorder.copyWith(
-                                    borderRadius: BorderRadius.only(
-                                      topLeft: inputBorderRadius,
-                                      topRight: inputBorderRadius,
+                          if (_formType != AccountFormType.card)
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextFormField(
+                                  controller: _ibanController,
+                                  decoration: InputDecoration(
+                                    labelText: t.account.form.iban,
+                                    border: appInputBorder.copyWith(
+                                      borderRadius: BorderRadius.only(
+                                        topLeft: inputBorderRadius,
+                                        topRight: inputBorderRadius,
+                                      ),
                                     ),
                                   ),
+                                  textInputAction: TextInputAction.next,
                                 ),
-                                textInputAction: TextInputAction.next,
-                              ),
-                              const Divider(),
-                              TextFormField(
-                                controller: _swiftController,
-                                decoration: InputDecoration(
-                                  labelText: t.account.form.swift,
-                                  border: appInputBorder.copyWith(
-                                    borderRadius: BorderRadius.only(
-                                      bottomLeft: inputBorderRadius,
-                                      bottomRight: inputBorderRadius,
+                                const Divider(),
+                                TextFormField(
+                                  controller: _swiftController,
+                                  decoration: InputDecoration(
+                                    labelText: t.account.form.swift,
+                                    border: appInputBorder.copyWith(
+                                      borderRadius: BorderRadius.only(
+                                        bottomLeft: inputBorderRadius,
+                                        bottomRight: inputBorderRadius,
+                                      ),
                                     ),
                                   ),
+                                  textInputAction: TextInputAction.next,
                                 ),
-                                textInputAction: TextInputAction.next,
-                              ),
-                            ],
-                          ),
+                              ],
+                            ),
 
                           TextFormField(
                             minLines: 2,

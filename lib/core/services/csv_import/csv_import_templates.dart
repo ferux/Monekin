@@ -201,6 +201,15 @@ class CsvImportTemplates {
       final income = h.find(['income', 'credit', 'deposit']);
       final expense = h.find(['expense', 'debit', 'withdrawal']);
       final amount = h.find(['amount', 'value', 'sum', 'total']);
+      final monekinExport = h.hasAll([
+        'ID',
+        'Amount',
+        'Date',
+        'Account',
+        'Currency',
+        'Category',
+        'Subcategory',
+      ]);
 
       return CsvImportMapping(
         amountMode: amount == null && income != null && expense != null
@@ -210,6 +219,9 @@ class CsvImportTemplates {
         incomeColumn: income,
         expenseColumn: expense,
         accountColumn: h.find(['account', 'wallet']),
+        accountGroupColumn: monekinExport ? h.find(['account group']) : null,
+        accountCurrencyColumn: monekinExport ? h.find(['currency']) : null,
+        transactionIdColumn: monekinExport ? h.find(['id']) : null,
         destinationAccountColumn: h.find([
           'to account',
           'destination account',
@@ -220,8 +232,10 @@ class CsvImportTemplates {
         titleColumn: h.find(['title', 'description', 'payee', 'name']),
         notesColumn: h.find(['note', 'notes', 'memo', 'comment']),
         tagsColumn: h.find(['tags', 'labels']),
-        transferColumn:
-            h.find(['to account', 'destination account', 'destination']) == null
+        transferColumn: monekinExport
+            ? h.find(['category'])
+            : h.find(['to account', 'destination account', 'destination']) ==
+                  null
             ? h.find(['type'])
             : null,
         transferValues: const ['transfer'],

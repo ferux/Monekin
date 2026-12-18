@@ -43,6 +43,26 @@ enum AccountType {
   }
 }
 
+enum AccountFormType {
+  money(AccountType.money),
+  card(AccountType.money),
+  investment(AccountType.investment);
+
+  const AccountFormType(this.accountType);
+
+  final AccountType accountType;
+
+  IconData get icon => this == card ? Icons.credit_card : accountType.icon;
+
+  String title(BuildContext context) => this == card
+      ? Translations.of(context).ferux_accounts.card
+      : accountType.title(context);
+
+  String description(BuildContext context) => this == card
+      ? Translations.of(context).ferux_accounts.card_description
+      : accountType.description(context);
+}
+
 /// How an investment account keeps track of its holdings. Only meaningful for
 /// [AccountType.investment] accounts.
 enum AccountTrackingMode {
@@ -82,6 +102,39 @@ enum AccountTrackingMode {
   }
 }
 
+String buildGroupedAccountName(String shortName, String? groupName) {
+  return groupName == null || groupName.isEmpty
+      ? shortName
+      : '$groupName.$shortName';
+}
+
+extension AccountNames on AccountInDB {
+  String get shortName {
+    final group = groupName;
+    if (group == null || group.isEmpty) return name;
+
+    final prefix = '$group.';
+    return name.startsWith(prefix) && name.length > prefix.length
+        ? name.substring(prefix.length)
+        : name;
+  }
+
+  String get fullName => buildGroupedAccountName(shortName, groupName);
+
+  bool conflictsWithName(AccountInDB candidate) {
+    if (id == candidate.id) return false;
+
+    final sameGroup = (groupName ?? '') == (candidate.groupName ?? '');
+    return name.toLowerCase() == candidate.name.toLowerCase() ||
+        (sameGroup &&
+            shortName.toLowerCase() == candidate.shortName.toLowerCase());
+  }
+}
+
+class AccountNameConflict implements Exception {
+  const AccountNameConflict();
+}
+
 class Account extends AccountInDB {
   Account({
     required super.id,
@@ -92,6 +145,8 @@ class Account extends AccountInDB {
     required super.displayOrder,
     required super.iconId,
     required this.currency,
+    this.cardLastFour,
+    this.includeInAvailable = true,
     super.isSaving = false,
     super.trackingMode = AccountTrackingMode.transactions,
     super.closingDate,
@@ -105,6 +160,27 @@ class Account extends AccountInDB {
   /// Currency of all the transactions of this account. When you change this currency all transactions in this account
   /// will have the new currency but their amount/value will remain the same.
   CurrencyInDB currency;
+
+  final String? cardLastFour;
+  final bool includeInAvailable;
+
+  AccountFormType get formType => switch (type) {
+    AccountType.investment => AccountFormType.investment,
+    AccountType.money =>
+      cardLastFour == null ? AccountFormType.money : AccountFormType.card,
+  };
+
+  String label({bool showGroup = true}) => [
+    if (showGroup && groupName?.isNotEmpty == true) groupName!,
+    shortName,
+    if (cardLastFour != null) '••$cardLastFour',
+  ].join(' · ');
+
+  bool matchesSearch(String query) {
+    final search = query.trim().toLowerCase();
+    return label().toLowerCase().contains(search) ||
+        fullName.toLowerCase().contains(search);
+  }
 
   SupportedIcon get icon => SupportedIconService.instance.getIconByID(iconId);
 
@@ -146,7 +222,12 @@ class Account extends AccountInDB {
     );
   }
 
-  static Account fromDB(AccountInDB account, CurrencyInDB currency) => Account(
+  static Account fromDB(
+    AccountInDB account,
+    CurrencyInDB currency, {
+    String? cardLastFour,
+    bool includeInAvailable = true,
+  }) => Account(
     id: account.id,
     currency: currency,
     iniValue: account.iniValue,
@@ -163,5 +244,7 @@ class Account extends AccountInDB {
     isSaving: account.isSaving,
     trackingMode: account.trackingMode,
     color: account.color,
+    cardLastFour: cardLastFour,
+    includeInAvailable: includeInAvailable,
   );
 }

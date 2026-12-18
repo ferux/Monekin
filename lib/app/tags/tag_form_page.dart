@@ -82,7 +82,7 @@ class _TagFormPageState extends State<TagFormPage> {
       await TagService.instance
           .insertTag(tagToEdit)
           .then((value) {
-            if (mounted) RouteUtils.popRoute();
+            if (mounted) RouteUtils.popRoute(tagToEdit);
             MonekinSnackbar.success(SnackbarParams(t.tags.create_success));
           })
           .catchError((error) {

@@ -57,7 +57,7 @@ class TransactionAccountCategorySelector extends StatelessWidget {
                   child: _AccountCard(
                     position: _CardPosition.single,
                     title: t.transfer.form.to,
-                    value: transferAccount?.name,
+                    value: transferAccount?.label(),
                     leading:
                         transferAccount?.displayIcon(context) ??
                         IconDisplayer(
@@ -171,7 +171,7 @@ class TransactionAccountCategorySelector extends StatelessWidget {
     return _AccountCard(
       position: position,
       title: t.general.account,
-      value: fromAccount?.name,
+      value: fromAccount?.label(),
       showChevron: !readOnly,
       leading:
           fromAccount?.displayIcon(context) ??

@@ -23,20 +23,20 @@ class CurrencySelectorModal extends StatefulWidget {
   const CurrencySelectorModal({
     super.key,
     this.preselectedCurrency,
+    this.excludedCurrencyCode,
     required this.onCurrencySelected,
   });
 
   final ValueChanged<Currency> onCurrencySelected;
 
   final Currency? preselectedCurrency;
+  final String? excludedCurrencyCode;
 
   @override
   State<CurrencySelectorModal> createState() => _CurrencySelectorModalState();
 }
 
 class _CurrencySelectorModalState extends State<CurrencySelectorModal> {
-  CurrencyService? _currencyService;
-
   List<Currency>? _filteredCurrencies;
 
   Currency? _selectedCurrency;
@@ -48,28 +48,23 @@ class _CurrencySelectorModalState extends State<CurrencySelectorModal> {
   void initState() {
     super.initState();
 
-    _currencyService = CurrencyService.instance;
     _selectedCurrency = widget.preselectedCurrency;
 
     unawaited(_loadCurrencies());
   }
 
-  Future<void> _loadCurrencies() async {
-    final generation = ++_searchGeneration;
-    final currencies = await _currencyService!.getAllCurrencies().first;
-    if (!mounted || generation != _searchGeneration) return;
-
-    setState(() => _filteredCurrencies = currencies);
-  }
-
-  Future<void> _searchCurrencies(String query) async {
+  Future<void> _loadCurrencies([String? query]) async {
     final generation = ++_searchGeneration;
     final currencies = await CurrencyService.instance
         .searchCurrencies(query)
         .first;
 
     if (!mounted || generation != _searchGeneration) return;
-    setState(() => _filteredCurrencies = currencies);
+    setState(() {
+      _filteredCurrencies = currencies
+          ?.where((currency) => currency.code != widget.excludedCurrencyCode)
+          .toList();
+    });
   }
 
   @override
@@ -116,7 +111,7 @@ class _CurrencySelectorModalState extends State<CurrencySelectorModal> {
                   prefixIcon: const Icon(Icons.search),
                   border: const UnderlineInputBorder(),
                 ),
-                onChanged: (value) => unawaited(_searchCurrencies(value)),
+                onChanged: (value) => unawaited(_loadCurrencies(value)),
               ),
               Expanded(
                 child: Material(

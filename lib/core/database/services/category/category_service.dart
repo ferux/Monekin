@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/utils/uuid.dart';
@@ -88,9 +89,15 @@ class CategoryService {
   }
 
   Future<int> deleteCategory(String categoryId) {
-    return (db.delete(
-      db.categories,
-    )..where((tbl) => tbl.id.equals(categoryId))).go();
+    return db.transaction(() async {
+      final deleted = await (db.delete(
+        db.categories,
+      )..where((row) => row.id.equals(categoryId))).go();
+
+      await deleteOrphanedFeruxData(db);
+
+      return deleted;
+    });
   }
 
   Stream<List<Category>> getCategories({
