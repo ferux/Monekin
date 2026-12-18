@@ -44,7 +44,7 @@ jobs:
             args+=(--build-name="${GITHUB_REF_NAME#ferux-v}")
           fi
 
-          flutter build apk --release --no-pub "${args[@]}"
+          flutter build apk --release "${args[@]}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
