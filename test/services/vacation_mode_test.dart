@@ -45,6 +45,11 @@ void main() {
       isNull,
     );
     expect(tags.selected, [trip]);
+    tags.update([], automaticTag: null);
+    expect(
+      tags.automaticTagFor(TransactionType.expense, recurrent: false),
+      isNull,
+    );
   });
 
   test('vacation follows the selected tag until disabled or deleted', () async {

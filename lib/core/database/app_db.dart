@@ -225,7 +225,11 @@ class AppDB extends _$AppDB {
     }
 
     await customSelect(
-      'SELECT card_last_four, include_in_available FROM ferux_accounts LIMIT 0',
+      'SELECT card_last_four, include_in_available, is_card '
+      'FROM ferux_accounts LIMIT 0',
+    ).get();
+    await customSelect(
+      'SELECT tag_id, start_date, end_date FROM ferux_vacations LIMIT 0',
     ).get();
     await customSelect(
       'SELECT currency_code, original_amount, estimated '

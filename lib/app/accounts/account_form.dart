@@ -146,6 +146,9 @@ class _AccountFormPageState extends State<AccountFormPage> {
     // would silently create a group of its own.
     final groupText = _groupController.text.trim();
     final groupName = groupText.isEmpty ? null : groupText;
+    final isCard = _formType == AccountFormType.card;
+    final cardDigits = _cardDigitsController.text;
+
     final accountToSubmit = Account(
       id: existingAccount?.id ?? generateUUID(),
       name: buildGroupedAccountName(_nameController.text.trim(), groupName),
@@ -155,9 +158,8 @@ class _AccountFormPageState extends State<AccountFormPage> {
       date: _openingDate,
       closingDate: _closeDate,
       type: _type,
-      cardLastFour: _formType == AccountFormType.card
-          ? _cardDigitsController.text
-          : null,
+      isCard: isCard,
+      cardLastFour: isCard && cardDigits.isNotEmpty ? cardDigits : null,
       includeInAvailable: _includeInAvailable,
       isSaving: _type == AccountType.money ? _isSaving : false,
       trackingMode: _type == AccountType.investment
@@ -606,11 +608,16 @@ class _AccountFormPageState extends State<AccountFormPage> {
                         ],
                         decoration: InputDecoration(
                           labelText: t.ferux_accounts.last_four,
+                          hintText: Account.cardEndingPlaceholder,
+                          helperText: t.ferux_accounts.last_four_optional,
                         ),
-                        validator: (value) =>
-                            RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
-                            ? null
-                            : t.ferux_accounts.invalid_last_four,
+                        validator: (value) {
+                          if (value == null || value.isEmpty) return null;
+
+                          return RegExp(r'^[0-9]{4}$').hasMatch(value)
+                              ? null
+                              : t.ferux_accounts.invalid_last_four;
+                        },
                         autovalidateMode: AutovalidateMode.onUserInteraction,
                         textInputAction: TextInputAction.next,
                       ),

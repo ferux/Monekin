@@ -51,11 +51,70 @@ void main() {
         );
         expect(
           await database.customSelect('SELECT * FROM ferux_migrations').get(),
-          hasLength(3),
+          hasLength(4),
         );
       },
     );
   }
+
+  test(
+    'restores a Ferux v3 backup and keeps old cards and tag settings',
+    () async {
+      final source = await _sample(14).copy('${directory.path}/ferux-v3.db');
+      final rawSource = sqlite3.open(source.path);
+      late final String accountId;
+      late final String tagId;
+      try {
+        rawSource.execute(
+          'CREATE TABLE ferux_migrations(version INTEGER PRIMARY KEY)',
+        );
+        for (final version in [1, 2, 3]) {
+          rawSource.execute(
+            File('assets/sql/ferux/migrations/v$version.sql')
+                .readAsStringSync(),
+          );
+          rawSource.execute('INSERT INTO ferux_migrations VALUES (?)', [
+            version,
+          ]);
+        }
+        accountId =
+            rawSource.select('SELECT id FROM accounts LIMIT 1').single['id']
+                as String;
+        tagId =
+            rawSource.select('SELECT id FROM tags LIMIT 1').single['id']
+                as String;
+        rawSource.execute('INSERT INTO ferux_accounts VALUES (?, ?, ?)', [
+          accountId,
+          '0042',
+          0,
+        ]);
+        rawSource.execute(
+          "INSERT INTO ferux_settings VALUES ('vacationTagId', ?)",
+          [tagId],
+        );
+      } finally {
+        rawSource.close();
+      }
+
+      await backup.restoreDatabaseFile(source);
+
+      final card = await database
+          .customSelect('SELECT * FROM ferux_accounts')
+          .getSingle();
+      expect(card.read<String>('account_id'), accountId);
+      expect(card.read<String>('card_last_four'), '0042');
+      expect(card.read<int>('is_card'), 1);
+      expect(card.read<int>('include_in_available'), 0);
+      final activeTag = await database
+          .customSelect('SELECT value FROM ferux_settings')
+          .getSingle();
+      expect(activeTag.read<String>('value'), tagId);
+      expect(
+        await database.customSelect('SELECT * FROM ferux_vacations').get(),
+        isEmpty,
+      );
+    },
+  );
 
   test('round trips a snapshot and drops orphaned extensions', () async {
     final account = (await database.select(database.accounts).get()).first;
@@ -70,20 +129,31 @@ void main() {
     await database.customStatement(
       "INSERT INTO ferux_settings SELECT 'vacationTagId', id FROM tags LIMIT 1",
     );
-    final tag = await database.customSelect('SELECT value FROM ferux_settings').getSingle();
+    final tag = await database
+        .customSelect('SELECT value FROM ferux_settings')
+        .getSingle();
 
     await database.customStatement(
-      'INSERT INTO ferux_accounts VALUES (?, ?, ?)',
-      [account.id, '0042', 0],
+      'INSERT INTO ferux_accounts '
+      '(account_id, card_last_four, include_in_available, is_card) VALUES (?, ?, ?, ?)',
+      [account.id, null, 0, 1],
     );
     await database.customStatement(
-      "INSERT INTO ferux_accounts VALUES ('missing-account', '1234', 1)",
+      "INSERT INTO ferux_accounts VALUES ('missing-account', '1234', 1, 1)",
+    );
+    await database.customStatement(
+      "INSERT INTO ferux_vacations VALUES (?, '2026-04-04', '2026-04-06')",
+      [tag.read<String>('value')],
+    );
+    await database.customStatement(
+      "INSERT INTO ferux_vacations VALUES ('missing-tag', '2026-05-04', '2026-05-06')",
     );
     final snapshot = File('${directory.path}/snapshot.db');
     await snapshot.writeAsBytes(await backup.getDbFileInBytes());
     await database.customStatement('DELETE FROM ferux_accounts');
     await database.customStatement('DELETE FROM ferux_transactions');
     await database.customStatement('DELETE FROM ferux_settings');
+    await database.customStatement('DELETE FROM ferux_vacations');
 
     await backup.restoreDatabaseFile(snapshot);
 
@@ -91,14 +161,26 @@ void main() {
         .customSelect('SELECT * FROM ferux_accounts')
         .getSingle();
     expect(savedOptions.read<String>('account_id'), account.id);
-    expect(savedOptions.read<String>('card_last_four'), '0042');
+    expect(savedOptions.readNullable<String>('card_last_four'), isNull);
     expect(savedOptions.read<int>('include_in_available'), 0);
+    expect(savedOptions.read<int>('is_card'), 1);
 
-    final restored = await database.customSelect('SELECT * FROM ferux_transactions').getSingle();
+    final trip = await database
+        .customSelect('SELECT * FROM ferux_vacations')
+        .getSingle();
+    expect(trip.read<String>('tag_id'), tag.read<String>('value'));
+    expect(trip.read<String>('start_date'), '2026-04-04');
+    expect(trip.read<String>('end_date'), '2026-04-06');
+
+    final restored = await database
+        .customSelect('SELECT * FROM ferux_transactions')
+        .getSingle();
     expect(restored.read<String>('transaction_id'), expenseId);
     expect(restored.read<double>('original_amount'), 20);
     expect(restored.read<int>('estimated'), 1);
-    final activeTag = await database.customSelect('SELECT value FROM ferux_settings').getSingle();
+    final activeTag = await database
+        .customSelect('SELECT value FROM ferux_settings')
+        .getSingle();
     expect(activeTag.read<String>('value'), tag.read<String>('value'));
   });
 
@@ -117,7 +199,7 @@ void main() {
     expect(await database.select(database.transactions).get(), original);
     expect(
       await database.customSelect('SELECT * FROM ferux_migrations').get(),
-      hasLength(3),
+      hasLength(4),
     );
   });
 

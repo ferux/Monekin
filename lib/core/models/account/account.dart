@@ -136,6 +136,8 @@ class AccountNameConflict implements Exception {
 }
 
 class Account extends AccountInDB {
+  static const cardEndingPlaceholder = '••••';
+
   Account({
     required super.id,
     required super.name,
@@ -145,6 +147,7 @@ class Account extends AccountInDB {
     required super.displayOrder,
     required super.iconId,
     required this.currency,
+    this.isCard = false,
     this.cardLastFour,
     this.includeInAvailable = true,
     super.isSaving = false,
@@ -161,19 +164,19 @@ class Account extends AccountInDB {
   /// will have the new currency but their amount/value will remain the same.
   CurrencyInDB currency;
 
+  final bool isCard;
   final String? cardLastFour;
   final bool includeInAvailable;
 
   AccountFormType get formType => switch (type) {
     AccountType.investment => AccountFormType.investment,
-    AccountType.money =>
-      cardLastFour == null ? AccountFormType.money : AccountFormType.card,
+    AccountType.money => isCard ? AccountFormType.card : AccountFormType.money,
   };
 
   String label({bool showGroup = true}) => [
     if (showGroup && groupName?.isNotEmpty == true) groupName!,
     shortName,
-    if (cardLastFour != null) '••$cardLastFour',
+    if (formType == AccountFormType.card) cardLastFour ?? cardEndingPlaceholder,
   ].join(' · ');
 
   bool matchesSearch(String query) {
@@ -202,16 +205,18 @@ class Account extends AccountInDB {
     bool isOutline = false,
     void Function()? onTap,
   }) {
-    bool isDark = isAppInDarkBrightness(context);
+    final isDark = isAppInDarkBrightness(context);
+    final palette = Theme.of(context).colorScheme;
+    final accountColor = getComputedColor(context);
 
     return IconDisplayer(
       supportedIcon: icon,
-      mainColor: getComputedColor(
-        context,
-      ).lighten(isDark ? IconDisplayer.darkLightenFactor : 0),
-      secondaryColor: getComputedColor(
-        context,
-      ).lighten(isDark ? 0 : IconDisplayer.darkLightenFactor),
+      mainColor: includeInAvailable
+          ? accountColor.lighten(isDark ? IconDisplayer.darkLightenFactor : 0)
+          : palette.onSurfaceVariant,
+      secondaryColor: includeInAvailable
+          ? accountColor.lighten(isDark ? 0 : IconDisplayer.darkLightenFactor)
+          : palette.surfaceContainerHigh,
       displayMode: IconDisplayMode.polygon,
       size: size,
       borderRadius: 20,
@@ -225,6 +230,7 @@ class Account extends AccountInDB {
   static Account fromDB(
     AccountInDB account,
     CurrencyInDB currency, {
+    bool isCard = false,
     String? cardLastFour,
     bool includeInAvailable = true,
   }) => Account(
@@ -244,6 +250,7 @@ class Account extends AccountInDB {
     isSaving: account.isSaving,
     trackingMode: account.trackingMode,
     color: account.color,
+    isCard: isCard,
     cardLastFour: cardLastFour,
     includeInAvailable: includeInAvailable,
   );

@@ -22,6 +22,7 @@ import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/default_transaction_values.service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
 import 'package:monekin/core/extensions/color.extensions.dart';
 import 'package:monekin/core/extensions/numbers.extensions.dart';
@@ -726,8 +727,9 @@ class TransactionFormController extends ChangeNotifier {
 
   Future<void> _initializeFormValues() async {
     if (_linkedDebt == null) {
-      _formTags.vacationTag = await TagService.instance
-          .watchVacationTag()
+      // Capture entry time once, even when the receipt is backdated.
+      _formTags.vacationTag = await VacationService.instance
+          .watchActiveTag(DateTime.now())
           .first;
     }
 

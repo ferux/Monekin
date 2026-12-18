@@ -473,28 +473,39 @@ class TransactionListTile extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 spacing: 2,
                 children: [
-                  Row(
-                    spacing: 4,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
                     children: [
-                      if (showAccount) ...[
-                        IconDisplayer(
-                          supportedIcon: transaction.account.icon,
-                          size: 14,
-                          mainColor: transaction.account
-                              .getComputedColor(context)
-                              .lightenPastel(
-                                amount: isAppInDarkBrightness(context)
-                                    ? 0.12
-                                    : 0,
+                      if (showAccount)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 4,
+                          children: [
+                            IconDisplayer(
+                              supportedIcon: transaction.account.icon,
+                              size: 14,
+                              mainColor: transaction.account
+                                  .getComputedColor(context)
+                                  .lightenPastel(
+                                    amount: isAppInDarkBrightness(context)
+                                        ? 0.12
+                                        : 0,
+                                  ),
+                              secondaryColor: Colors.transparent,
+                              padding: 0,
+                            ),
+                            Flexible(
+                              child: Text(
+                                transaction.account.label(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                          secondaryColor: Colors.transparent,
-                          padding: 0,
+                            ),
+                          ],
                         ),
-                        Text(transaction.account.label()),
-                      ],
 
-                      if (showDateTime && !showPeriodicityInfo) ...[
-                        if (showAccount) const Text('•'),
+                      if (showDateTime && !showPeriodicityInfo)
                         Builder(
                           builder: (context) {
                             DateFormat dateFormat = DateFormat.yMMMd();
@@ -510,7 +521,6 @@ class TransactionListTile extends StatelessWidget {
                             return Text(dateFormat.format(transaction.date));
                           },
                         ),
-                      ],
                     ],
                   ),
                   if (transaction.notes.isNotNullNorEmpty)

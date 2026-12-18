@@ -16,12 +16,15 @@ class TransactionFormTags {
   }
 
   void update(List<Tag> tags, {required Tag? automaticTag}) {
-    if (automaticTag == null) {
-      selected = tags;
-      return;
+    final id = vacationTag?.id;
+    final wasSelected =
+        automaticTag != null || selected.any((tag) => tag.id == id);
+    if (id != null && wasSelected && !tags.any((tag) => tag.id == id)) {
+      vacationTag = null;
     }
 
-    if (!tags.any((tag) => tag.id == automaticTag.id)) vacationTag = null;
-    selected = tags.where((tag) => tag.id != automaticTag.id).toList();
+    selected = automaticTag == null
+        ? tags
+        : tags.where((tag) => tag.id != automaticTag.id).toList();
   }
 }

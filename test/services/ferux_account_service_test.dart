@@ -29,24 +29,33 @@ void main() {
     await db.into(db.currencies).insert(_currency);
   });
 
-  test('moving to a group with a legacy duplicate preserves the card', () async {
-    await service.insertAccount(
-      _account(id: 'legacy', name: 'Main', group: 'A', cardLastFour: null),
-    );
-    await service.insertAccount(
-      _account(name: 'B.Main', group: 'B', includeInAvailable: false),
-    );
+  test(
+    'moving to a group with a legacy duplicate preserves the card',
+    () async {
+      await service.insertAccount(
+        _account(
+          id: 'legacy',
+          name: 'Main',
+          group: 'A',
+          isCard: false,
+          cardLastFour: null,
+        ),
+      );
+      await service.insertAccount(
+        _account(name: 'B.Main', group: 'B', includeInAvailable: false),
+      );
 
-    await expectLater(
-      service.updateAccount(_account(name: 'A.Main', group: 'A')),
-      throwsA(isA<AccountNameConflict>()),
-    );
+      await expectLater(
+        service.updateAccount(_account(name: 'A.Main', group: 'A')),
+        throwsA(isA<AccountNameConflict>()),
+      );
 
-    final card = (await service.getAccountById('card').first)!;
-    expect(card.fullName, 'B.Main');
-    expect(card.cardLastFour, '0042');
-    expect(card.includeInAvailable, isFalse);
-  });
+      final card = (await service.getAccountById('card').first)!;
+      expect(card.fullName, 'B.Main');
+      expect(card.cardLastFour, '0042');
+      expect(card.includeInAvailable, isFalse);
+    },
+  );
 
   test('keeps leading zeroes and watches the available flag', () async {
     await service.insertAccount(_account());
@@ -81,6 +90,33 @@ void main() {
     final saved = (await service.getAccountById('card').first)!;
     expect(saved.name, 'Card');
     expect(saved.cardLastFour, '0042');
+  });
+
+  test('cards can be created and edited without a card ending', () async {
+    await service.insertAccount(_account(cardLastFour: null));
+
+    final card = service.getAccountById('card');
+    final withoutDigits = (await card.first)!;
+    expect(withoutDigits.isCard, isTrue);
+    expect(withoutDigits.formType, AccountFormType.card);
+    expect(withoutDigits.cardLastFour, isNull);
+    expect(withoutDigits.label(), 'Card · ••••');
+    expect(await service.watchAvailableAccountIds().first, ['card']);
+
+    await service.updateAccount(_account(cardLastFour: '7146'));
+    expect((await card.first)?.label(), 'Card · 7146');
+
+    await service.updateAccount(_account(cardLastFour: null));
+    expect((await card.first)?.label(), 'Card · ••••');
+    final metadata = await db
+        .customSelect('SELECT card_last_four FROM ferux_accounts')
+        .getSingle();
+    expect(metadata.readNullable<String>('card_last_four'), isNull);
+
+    await service.updateAccount(_account(isCard: false, cardLastFour: null));
+    final cashAccount = (await card.first)!;
+    expect(cashAccount.formType, AccountFormType.money);
+    expect(cashAccount.label(), 'Card');
   });
 
   test(
@@ -132,6 +168,11 @@ void main() {
   );
 
   test('clears user options while retaining the migration history', () async {
+    final migrationHistory = db
+        .customSelect('SELECT version FROM ferux_migrations ORDER BY version')
+        .map((row) => row.read<int>('version'));
+    final versionsBeforeReset = await migrationHistory.get();
+
     await service.insertAccount(_account(includeInAvailable: false));
     await db.customStatement(
       "INSERT INTO ferux_settings VALUES ('vacationTagId', 'tag-1')",
@@ -142,18 +183,16 @@ void main() {
       await clearFeruxData(db);
     });
 
-    await service.insertAccount(_account(cardLastFour: null));
+    await service.insertAccount(_account(isCard: false, cardLastFour: null));
     final recreated = (await service.getAccountById('card').first)!;
+    expect(recreated.isCard, isFalse);
     expect(recreated.cardLastFour, isNull);
     expect(recreated.includeInAvailable, isTrue);
     expect(
       await db.customSelect('SELECT * FROM ferux_settings').get(),
       isEmpty,
     );
-    expect(
-      await db.customSelect('SELECT * FROM ferux_migrations').get(),
-      hasLength(3),
-    );
+    expect(await migrationHistory.get(), versionsBeforeReset);
   });
 }
 
@@ -161,6 +200,7 @@ Account _account({
   String id = 'card',
   String? group,
   String name = 'Card',
+  bool isCard = true,
   String? cardLastFour = '0042',
   bool includeInAvailable = true,
 }) => Account(
@@ -173,6 +213,7 @@ Account _account({
   displayOrder: 0,
   iconId: 'wallet',
   currency: _currency,
+  isCard: isCard,
   cardLastFour: cardLastFour,
   includeInAvailable: includeInAvailable,
 );

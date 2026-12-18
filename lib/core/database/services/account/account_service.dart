@@ -63,11 +63,9 @@ class AccountService {
   }
 
   Future<void> _saveAccountExtension(Account account) async {
-    final cardLastFour = account.type == AccountType.money
-        ? account.cardLastFour
-        : null;
+    final isCard = account.formType == AccountFormType.card;
 
-    if (cardLastFour == null && account.includeInAvailable) {
+    if (!isCard && account.includeInAvailable) {
       await db.customUpdate(
         'DELETE FROM ferux_accounts WHERE account_id = ?',
         variables: [Variable.withString(account.id)],
@@ -78,15 +76,18 @@ class AccountService {
 
     await db.customUpdate(
       '''
-      INSERT INTO ferux_accounts (account_id, card_last_four, include_in_available)
-      VALUES (?, ?, ?)
+      INSERT INTO ferux_accounts (
+        account_id, is_card, card_last_four, include_in_available
+      ) VALUES (?, ?, ?, ?)
       ON CONFLICT(account_id) DO UPDATE SET
+        is_card = excluded.is_card,
         card_last_four = excluded.card_last_four,
         include_in_available = excluded.include_in_available
       ''',
       variables: [
         Variable.withString(account.id),
-        Variable<String>(cardLastFour),
+        Variable.withInt(isCard ? 1 : 0),
+        Variable<String>(isCard ? account.cardLastFour : null),
         Variable.withInt(account.includeInAvailable ? 1 : 0),
       ],
       updates: {db.accounts},
@@ -127,7 +128,8 @@ class AccountService {
     if (accounts.isEmpty) return accounts;
 
     final rows = await db.customSelect('''
-      SELECT account_id, card_last_four, include_in_available FROM ferux_accounts
+      SELECT account_id, is_card, card_last_four, include_in_available
+      FROM ferux_accounts
     ''').get();
     final extensionByAccountId = {
       for (final row in rows) row.read<String>('account_id'): row,
@@ -139,6 +141,7 @@ class AccountService {
           Account.fromDB(
             account,
             account.currency,
+            isCard: savedOptions.read<int>('is_card') == 1,
             cardLastFour: savedOptions.readNullable<String>('card_last_four'),
             includeInAvailable:
                 savedOptions.read<int>('include_in_available') == 1,

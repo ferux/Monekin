@@ -24,6 +24,16 @@ Future<void> deleteOrphanedFeruxData(AppDB db) async {
 
   await db.customUpdate(
     '''
+    DELETE FROM ferux_vacations
+    WHERE NOT EXISTS (
+      SELECT 1 FROM tags WHERE tags.id = ferux_vacations.tag_id
+    )
+    ''',
+    updates: {db.tags},
+  );
+
+  await db.customUpdate(
+    '''
     DELETE FROM ferux_settings
     WHERE key = 'vacationTagId'
       AND NOT EXISTS (
@@ -40,5 +50,6 @@ Future<void> clearFeruxData(AppDB db) async {
     'DELETE FROM ferux_transactions',
     updates: {db.transactions},
   );
+  await db.customUpdate('DELETE FROM ferux_vacations', updates: {db.tags});
   await db.customUpdate('DELETE FROM ferux_settings', updates: {db.tags});
 }

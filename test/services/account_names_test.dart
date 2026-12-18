@@ -22,6 +22,7 @@ Account _account(String id, String? group, String name, {String? card}) =>
       displayOrder: 0,
       iconId: 'wallet',
       currency: _usd,
+      isCard: card != null,
       cardLastFour: card,
     );
 
@@ -67,8 +68,8 @@ void main() {
     final first = _account('first', 'Bank A', 'Bank A.Main', card: '0042');
     final second = _account('second', 'Bank B', 'Bank B.Main', card: '0042');
 
-    expect(first.label(), 'Bank A · Main · ••0042');
-    expect(first.label(showGroup: false), 'Main · ••0042');
+    expect(first.label(), 'Bank A · Main · 0042');
+    expect(first.label(showGroup: false), 'Main · 0042');
     expect(first.formType, AccountFormType.card);
     expect(first.matchesSearch('bank a'), isTrue);
     expect(first.matchesSearch('main'), isTrue);

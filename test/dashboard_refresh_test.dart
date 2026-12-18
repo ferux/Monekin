@@ -10,11 +10,13 @@ import 'package:monekin/app/home/widgets/vacation_mode_button.dart';
 import 'package:monekin/app/layout/page_switcher.dart';
 import 'package:monekin/app/stats/widgets/movements_distribution/pie_chart_by_categories.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
+import 'package:monekin/app/vacations/vacations.page.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
@@ -23,6 +25,7 @@ import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
 import 'package:monekin/core/presentation/widgets/evolution_charts/evolution_card.dart';
+import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/presentation/widgets/expanding_segmented_tabs.dart';
 import 'package:monekin/core/presentation/widgets/page_refresh.dart';
 import 'package:monekin/core/routes/destinations.dart';
@@ -314,16 +317,28 @@ void main() {
       ),
     );
     await tester.tap(find.byTooltip(t.vacation.title));
+    await waitUntil(
+      tester,
+      () => find.text(t.vacation.choose_tag).evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(t.vacation.choose_tag));
     await waitUntil(tester, () => find.text(tag.name).evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     await tester.tap(find.text(tag.name));
+    await waitUntil(tester, () => find.text(tag.name).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.pageBack();
     await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     expect(find.text(tag.name), findsOneWidget);
 
     await tester.tap(find.byTooltip(t.vacation.stop));
     await waitUntil(tester, () => find.byType(InputChip).evaluate().isEmpty);
-    expect(await tester.runAsync(() => service.watchVacationTag().first), isNull);
+    expect(
+      await tester.runAsync(() => service.watchVacationTag().first),
+      isNull,
+    );
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
@@ -364,6 +379,124 @@ void main() {
       addTearDown(nextForm.dispose);
       await nextForm.waitForFormDefaults();
       expect(nextForm.tags, isEmpty);
+    },
+  );
+
+  testWidgets('a ticket booked before departure can be linked and unlinked', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final trip = await tester.runAsync(() async {
+      final category = (await db.select(db.categories).get()).first;
+      final now = DateTime.now();
+      await db
+          .into(db.transactions)
+          .insert(
+            TransactionInDB(
+              id: 'early-flight',
+              title: 'Flight to Lisbon',
+              date: now.subtract(const Duration(days: 3)),
+              accountID: 'refresh-account',
+              value: -79,
+              categoryID: category.id,
+              isHidden: false,
+              type: TransactionType.expense,
+            ),
+          );
+      return VacationService.instance.createVacation(
+        name: 'Lisbon',
+        startDate: now,
+        endDate: now,
+      );
+    });
+    addTearDown(() => TagService.instance.deleteTag(trip!.id));
+    addTearDown(
+      () => db.customUpdate(
+        "DELETE FROM transactions WHERE id = 'early-flight'",
+        updates: {db.transactions},
+      ),
+    );
+
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: ThemeData(
+            colorScheme: scheme,
+            extensions: [AppColors.fromColorScheme(scheme)],
+          ),
+          home: const VacationsPage(),
+        ),
+      ),
+    );
+
+    Future<void> tapText(String text) async {
+      final target = find.text(text);
+      await waitUntil(tester, () => target.evaluate().isNotEmpty);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.ensureVisible(target.first);
+      await tester.tap(target.first);
+    }
+
+    await tapText('Lisbon');
+    await tapText(t.vacation.add_expenses);
+    await tapText('Flight to Lisbon');
+    await tapText(t.vacation.add_selected(count: 1));
+    bool showsTotal(double total) => tester
+        .widgetList<CurrencyDisplayer>(find.byType(CurrencyDisplayer))
+        .any(
+          (amount) =>
+              amount.currency == null && amount.amountToConvert == total,
+        );
+
+    await waitUntil(tester, () => showsTotal(79));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.byTooltip(t.vacation.remove_expense));
+    await waitUntil(tester, () => showsTotal(0));
+    expect(find.text(t.vacation.no_expenses), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  test(
+    'the date of entry controls the trip, even with a backdated receipt',
+    () async {
+      final vacations = VacationService.instance;
+      final now = DateTime.now();
+      final lastWeek = DateTime(now.year, now.month, now.day - 7);
+      final trip = await vacations.createVacation(
+        name: 'Rome',
+        startDate: now,
+        endDate: now,
+      );
+      addTearDown(() => TagService.instance.deleteTag(trip.id));
+
+      final current = TransactionFormController(mode: TransactionType.expense)
+        ..initialize();
+      addTearDown(current.dispose);
+      await current.waitForFormDefaults();
+      current.setDate(lastWeek);
+      expect(current.tags.single.id, trip.id);
+      expect(current.reusableTagIds, isEmpty);
+
+      await vacations.updateVacation(
+        trip.id,
+        name: trip.name,
+        startDate: lastWeek,
+        endDate: lastWeek,
+      );
+      final later = TransactionFormController(mode: TransactionType.expense)
+        ..initialize();
+      addTearDown(later.dispose);
+      await later.waitForFormDefaults();
+      later.setDate(lastWeek);
+      expect(later.tags, isEmpty);
     },
   );
 

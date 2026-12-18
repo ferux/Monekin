@@ -23,17 +23,17 @@ void main() {
             .map((row) => row.read<int>('user_version'))
             .getSingle();
         expect(upstreamVersion, db.schemaVersion);
-        expect(await _appliedVersions(db), [1, 2, 3]);
+        expect(await _appliedVersions(db), [1, 2, 3, 4]);
 
         await migrateFerux(
           db,
-          latestVersion: 4,
+          latestVersion: 5,
           loadMigration: (version) async {
-            expect(version, 4);
+            expect(version, 5);
             return 'CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);';
           },
         );
-        expect(await _appliedVersions(db), [1, 2, 3, 4]);
+        expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
         expect(
           await db
               .customSelect('PRAGMA user_version')
@@ -58,7 +58,7 @@ void main() {
     await expectLater(
       migrateFerux(
         db,
-        latestVersion: 4,
+        latestVersion: 5,
         loadMigration: (_) async => '''
           CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);
           INSERT INTO ferux_missing_table VALUES (1);
@@ -67,7 +67,7 @@ void main() {
       throwsException,
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4]);
     expect(
       await db
           .customSelect(
@@ -82,13 +82,13 @@ void main() {
     final db = AppDB.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
-    expect(await _appliedVersions(db), [1, 2, 3]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4]);
     await migrateFerux(
       db,
       loadMigration: (_) async => throw StateError('Unexpected migration'),
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4]);
   });
 }
 

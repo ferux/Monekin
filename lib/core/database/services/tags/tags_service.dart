@@ -58,6 +58,12 @@ class TagService {
         updates: {db.tags},
       );
 
+      await db.customUpdate(
+        'DELETE FROM ferux_vacations WHERE tag_id = ?',
+        variables: [Variable.withString(tagId)],
+        updates: {db.tags},
+      );
+
       return (db.delete(db.tags)..where((tbl) => tbl.id.equals(tagId))).go();
     });
   }
