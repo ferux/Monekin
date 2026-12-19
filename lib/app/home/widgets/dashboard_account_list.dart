@@ -226,10 +226,10 @@ class _AccountRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountMoney(account: account),
             builder: (context, snapshot) {
-              final amount = snapshot.data ?? 0.0;
+              final amount = snapshot.data;
+              if (amount == null) return const SizedBox.shrink();
 
               return CurrencyDisplayer(
                 amountToConvert: amount,
@@ -242,7 +242,6 @@ class _AccountRow extends StatelessWidget {
             },
           ),
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsBalanceRelativeChange(
               accounts: [account],
               startDate: dateRangeService.startDate,
@@ -250,8 +249,11 @@ class _AccountRow extends StatelessWidget {
               convertToPreferredCurrency: false,
             ),
             builder: (context, snapshot) {
+              final change = snapshot.data;
+              if (change == null) return const SizedBox.shrink();
+
               return TrendingValue(
-                percentage: snapshot.data ?? 0,
+                percentage: change,
                 decimalDigits: 0,
                 fontSize: 12,
                 padding: EdgeInsets.zero,
@@ -339,13 +341,13 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsMoney(
               accountIds: widget.accounts.map((a) => a.id),
               convertToPreferredCurrency: sharedCurrency == null,
             ),
             builder: (context, snapshot) {
-              final amount = snapshot.data ?? 0.0;
+              final amount = snapshot.data;
+              if (amount == null) return const SizedBox.shrink();
 
               return CurrencyDisplayer(
                 amountToConvert: amount,
@@ -358,7 +360,6 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
             },
           ),
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsBalanceRelativeChange(
               accounts: widget.accounts,
               startDate: widget.dateRangeService.startDate,
@@ -366,8 +367,11 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
               convertToPreferredCurrency: sharedCurrency == null,
             ),
             builder: (context, snapshot) {
+              final change = snapshot.data;
+              if (change == null) return const SizedBox.shrink();
+
               return TrendingValue(
-                percentage: snapshot.data ?? 0,
+                percentage: change,
                 decimalDigits: 0,
                 fontSize: 12,
                 padding: EdgeInsets.zero,

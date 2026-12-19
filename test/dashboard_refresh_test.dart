@@ -335,7 +335,7 @@ void main() {
               AccountInDB(
                 id: name,
                 name: name,
-                iniValue: 0,
+                iniValue: name == 'Travel' ? 42 : 0,
                 date: DateTime(2020),
                 type: AccountType.money,
                 trackingMode: AccountTrackingMode.transactions,
@@ -437,6 +437,37 @@ void main() {
     expect(footerY(), collapsedY);
     expect(turns(), 0);
     expect(tester.getTopLeft(groupAccount), groupAccountPosition);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('revealed balances are accurate from their first visible frame', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await pumpAccountDashboard(tester);
+    final seeAll = find.text(t.ui_actions.see_all_count(n: 5));
+    await waitUntil(tester, () => seeAll.evaluate().isNotEmpty);
+
+    Finder amountFor(String name) => find.descendant(
+      of: find.widgetWithText(ListTile, name),
+      matching: find.byType(CurrencyDisplayer),
+    );
+
+    await tester.tap(seeAll);
+    await tester.pump();
+    final travel = amountFor('Travel');
+    final reserve = amountFor('Reserve');
+    if (travel.evaluate().isEmpty) {
+      await waitUntil(tester, () => travel.evaluate().isNotEmpty);
+    }
+
+    expect(tester.widget<CurrencyDisplayer>(travel).amountToConvert, 42);
+    await waitUntil(tester, () => reserve.evaluate().isNotEmpty);
+    expect(tester.widget<CurrencyDisplayer>(reserve).amountToConvert, 0);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
