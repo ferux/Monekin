@@ -21,6 +21,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Test Android APK version codes
+        run: scripts/test-android-apk.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
