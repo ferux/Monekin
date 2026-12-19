@@ -22,12 +22,8 @@ class _VacationModeButtonState extends State<VacationModeButton> {
   final _today = VacationDay();
   final _vacationModes = Rx.combineLatest2(
     VacationService.instance.watchVacations(),
-    TagService.instance.watchVacationMode(),
-    (vacations, mode) => (
-      vacations: vacations,
-      rememberedTag: mode.tag,
-      isIndefiniteEnabled: mode.isEnabled,
-    ),
+    TagService.instance.watchVacationTag(),
+    (vacations, tag) => (vacations: vacations, indefiniteTag: tag),
   );
 
   @override
@@ -36,26 +32,13 @@ class _VacationModeButtonState extends State<VacationModeButton> {
     super.dispose();
   }
 
-  Future<void> _setIndefiniteEnabled(bool enabled) async {
+  Future<void> _stopIndefiniteMode() async {
     final labels = Translations.of(context).vacation;
     try {
-      if (enabled) {
-        await TagService.instance.enableRememberedVacationTag();
-      } else {
-        await TagService.instance.setVacationTag(null);
-      }
+      await TagService.instance.setVacationTag(null);
     } catch (_) {
       if (mounted) MonekinSnackbar.error(SnackbarParams(labels.update_error));
     }
-  }
-
-  Widget _tagLabel(String name) {
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: MediaQuery.sizeOf(context).width * 0.22,
-      ),
-      child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-    );
   }
 
   @override
@@ -63,9 +46,7 @@ class _VacationModeButtonState extends State<VacationModeButton> {
     final labels = Translations.of(context).vacation;
     void openVacations() => RouteUtils.pushRoute(const VacationsPage());
 
-    return StreamBuilder<
-      ({List<Vacation> vacations, Tag? rememberedTag, bool isIndefiniteEnabled})
-    >(
+    return StreamBuilder<({List<Vacation> vacations, Tag? indefiniteTag})>(
       stream: _vacationModes,
       builder: (context, snapshot) {
         final modes = snapshot.data;
@@ -75,33 +56,12 @@ class _VacationModeButtonState extends State<VacationModeButton> {
             final currentTrip = modes?.vacations
                 .where((trip) => trip.includesDate(today))
                 .firstOrNull;
-            final rememberedTag = modes?.rememberedTag;
-            final isIndefiniteEnabled = modes?.isIndefiniteEnabled ?? false;
-            final label =
-                currentTrip?.name ??
-                (isIndefiniteEnabled ? rememberedTag?.name : null);
+            final label = currentTrip?.name ?? modes?.indefiniteTag?.name;
             if (label == null) {
-              final vacationsButton = IconButton.filledTonal(
+              return IconButton.filledTonal(
                 tooltip: labels.title,
                 icon: const Icon(Icons.beach_access_rounded, size: 20),
                 onPressed: openVacations,
-              );
-              if (rememberedTag == null) return vacationsButton;
-
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  Tooltip(
-                    message: labels.resume(tag: rememberedTag.name),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.play_arrow_rounded, size: 18),
-                      label: _tagLabel(rememberedTag.name),
-                      onPressed: () => _setIndefiniteEnabled(true),
-                    ),
-                  ),
-                  vacationsButton,
-                ],
               );
             }
 
@@ -112,13 +72,16 @@ class _VacationModeButtonState extends State<VacationModeButton> {
                     : Icons.event_available_outlined,
                 size: 18,
               ),
-              label: _tagLabel(label),
+              label: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.22,
+                ),
+                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
               tooltip: labels.title,
               onPressed: openVacations,
               deleteButtonTooltipMessage: currentTrip == null ? labels.stop : null,
-              onDeleted: currentTrip == null
-                  ? () => _setIndefiniteEnabled(false)
-                  : null,
+              onDeleted: currentTrip == null ? _stopIndefiniteMode : null,
             );
           },
         );

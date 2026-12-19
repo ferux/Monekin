@@ -4,6 +4,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:monekin/app/home/widgets/dashboard_account_list.dart';
 import 'package:monekin/app/home/widgets/dashboard_balance_chart.dart';
 import 'package:monekin/app/home/widgets/dashboard_balance_scope.dart';
 import 'package:monekin/app/home/widgets/vacation_mode_button.dart';
@@ -19,6 +20,7 @@ import 'package:monekin/core/database/services/user-setting/user_setting_service
 import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
+import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/tags/tag.dart';
 import 'package:monekin/core/models/transaction/recurrency_data.dart';
@@ -290,7 +292,81 @@ void main() {
     variant: TargetPlatformVariant({TargetPlatform.windows}),
   );
 
-  testWidgets('resume a remembered label from the mobile dashboard', (
+  testWidgets('showing all accounts expands the card and keeps open groups', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final extras = ['Daily', 'Reserve', 'Travel'];
+    await tester.runAsync(() async {
+      for (final (index, name) in extras.indexed) {
+        await db.into(db.accounts).insert(
+          AccountInDB(
+            id: name,
+            name: name,
+            iniValue: 0,
+            date: DateTime(2020),
+            type: AccountType.money,
+            trackingMode: AccountTrackingMode.transactions,
+            isSaving: false,
+            iconId: 'wallet',
+            displayOrder: index + 1,
+            currencyId: 'EUR',
+          ),
+        );
+      }
+    });
+    addTearDown(() => (db.delete(db.accounts)
+      ..where((account) => account.id.isIn(extras))).go());
+
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: navigatorKey,
+          theme: ThemeData(
+            colorScheme: scheme,
+            extensions: [AppColors.fromColorScheme(scheme)],
+          ),
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              child: DashboardAccountList(dateRangeService: DatePeriodState()),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final seeAll = find.text(t.ui_actions.see_all_count(n: 5));
+    await waitUntil(tester, () => seeAll.evaluate().isNotEmpty);
+    expect(find.text('Reserve'), findsOneWidget);
+    expect(find.text('Travel'), findsNothing);
+    await tester.tap(find.text('Group'));
+    await tester.pumpAndSettle();
+    expect(find.text('refresh-account'), findsOneWidget);
+
+    await tester.ensureVisible(seeAll);
+    await tester.tap(seeAll);
+    await tester.pumpAndSettle();
+    expect(navigatorKey.currentState!.canPop(), isFalse);
+    expect(find.text('Travel'), findsOneWidget);
+    expect(find.text('refresh-account'), findsOneWidget);
+
+    final showLess = find.text(t.ui_actions.show_less);
+    await tester.ensureVisible(showLess);
+    await tester.tap(showLess);
+    await tester.pumpAndSettle();
+    expect(find.text('Travel'), findsNothing);
+    expect(seeAll, findsOneWidget);
+    expect(find.text('refresh-account'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('manage a remembered vacation label from the hub', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -381,26 +457,8 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await pumpDashboard();
 
-    final resume = find.byTooltip(t.vacation.resume(tag: renamedTag.name));
-    await waitUntil(tester, () => resume.evaluate().isNotEmpty);
-    expect(find.byTooltip(t.vacation.title), findsOneWidget);
-    expect(find.text(renamedTag.name), findsOneWidget);
-    await tester.tap(resume);
-    await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
-    expect(find.text(t.vacation.trips_title), findsNothing);
-    expect(find.text(t.vacation.description), findsNothing);
-    expect(
-      (await tester.runAsync(() => service.watchVacationTag().first))?.id,
-      tag.id,
-    );
-
-    await tester.tap(find.byTooltip(t.vacation.stop));
-    await waitUntil(tester, () => resume.evaluate().isNotEmpty);
     await tester.tap(find.byTooltip(t.vacation.title));
-    await waitUntil(
-      tester,
-      () => find.text(t.vacation.change_tag).evaluate().isNotEmpty,
-    );
+    await waitForRememberedTag(renamedTag.name);
     expect(
       tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
       isFalse,
@@ -427,6 +485,10 @@ void main() {
       () => tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
     );
     expect(find.text(t.vacation.description), findsNothing);
+    expect(
+      (await tester.runAsync(() => service.watchVacationTag().first))?.id,
+      replacementTag.id,
+    );
     await tester.pageBack();
     await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
     await tester.pumpAndSettle();
@@ -452,13 +514,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<InputChip>(find.byType(InputChip)).onDeleted, isNull);
     expect(find.byTooltip(t.vacation.stop), findsNothing);
-    expect(find.byType(ActionChip), findsNothing);
     await tester.tap(find.byTooltip(t.vacation.title));
     final paused = find.text(
       t.vacation.indefinite_paused(tag: replacementTag.name),
     );
     await waitUntil(tester, () => paused.evaluate().isNotEmpty);
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+    await tester.pumpAndSettle();
+    final modeSwitch = find.byType(SwitchListTile);
+    expect(tester.widget<SwitchListTile>(modeSwitch).value, isTrue);
+
+    await tester.tap(modeSwitch);
+    await waitForRememberedTag(replacementTag.name);
+    expect(tester.widget<SwitchListTile>(modeSwitch).value, isFalse);
+    await tester.pageBack();
+    await waitUntil(
+      tester,
+      () => find.descendant(
+        of: find.byType(InputChip),
+        matching: find.text(trip.name),
+      ).evaluate().isNotEmpty,
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();

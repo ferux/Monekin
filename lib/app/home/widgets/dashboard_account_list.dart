@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/account_form.dart';
-import 'package:monekin/app/accounts/all_accounts_page.dart';
 import 'package:monekin/app/accounts/details/account_details.dart';
 import 'package:monekin/app/accounts/widgets/account_group.dart';
 import 'package:monekin/app/accounts/widgets/account_name_style.dart';
@@ -17,7 +16,7 @@ import 'package:skeletonizer/skeletonizer.dart';
 
 /// A vertical list of the user's active accounts, where the accounts sharing a
 /// group are collapsed into an expandable row.
-class DashboardAccountList extends StatelessWidget {
+class DashboardAccountList extends StatefulWidget {
   const DashboardAccountList({
     super.key,
     required this.dateRangeService,
@@ -26,6 +25,16 @@ class DashboardAccountList extends StatelessWidget {
 
   final DatePeriodState dateRangeService;
   final int maxRowsToShow;
+
+  @override
+  State<DashboardAccountList> createState() => _DashboardAccountListState();
+}
+
+class _DashboardAccountListState extends State<DashboardAccountList> {
+  final _accounts = AccountService.instance.getAccounts(
+    predicate: (acc, curr) => acc.closingDate.isNull(),
+  );
+  bool _showAll = false;
 
   void _openCreateAccountForm() {
     RouteUtils.showResponsiveForm(const AccountFormPage());
@@ -36,14 +45,12 @@ class DashboardAccountList extends StatelessWidget {
     final t = Translations.of(context);
 
     return StreamBuilder(
-      stream: AccountService.instance.getAccounts(
-        predicate: (acc, curr) => acc.closingDate.isNull(),
-      ),
+      stream: _accounts,
       builder: (context, snapshot) {
         final accounts = snapshot.data;
         final rows = accounts == null ? null : groupAccounts(accounts);
         final isEmpty = rows != null && rows.isEmpty;
-        final hasHiddenRows = (rows?.length ?? 0) > maxRowsToShow;
+        final canExpand = (rows?.length ?? 0) > widget.maxRowsToShow;
 
         return CardWithHeader(
           title: t.home.my_accounts,
@@ -55,11 +62,13 @@ class DashboardAccountList extends StatelessWidget {
             text: t.account.form.create,
             onTap: _openCreateAccountForm,
           ),
-          footer: hasHiddenRows
+          footer: canExpand
               ? CardFooterWithSingleButton(
-                  text: t.ui_actions.see_all_count(n: accounts!.length),
-                  onButtonClick: () =>
-                      RouteUtils.pushRoute(const AllAccountsPage()),
+                  text: _showAll
+                      ? t.ui_actions.show_less
+                      : t.ui_actions.see_all_count(n: accounts!.length),
+                  icon: Icon(_showAll ? Icons.expand_less : Icons.expand_more),
+                  onButtonClick: () => setState(() => _showAll = !_showAll),
                 )
               : null,
           body: _buildBody(context, rows),
@@ -74,7 +83,8 @@ class DashboardAccountList extends StatelessWidget {
     if (rows == null) {
       return Column(
         children: [
-          for (var i = 0; i < maxRowsToShow; i++) const _AccountRowSkeleton(),
+          for (var i = 0; i < widget.maxRowsToShow; i++)
+            const _AccountRowSkeleton(),
         ],
       );
     }
@@ -93,19 +103,20 @@ class DashboardAccountList extends StatelessWidget {
       );
     }
 
+    final visibleRows = _showAll ? rows : rows.take(widget.maxRowsToShow);
     return Column(
       children: [
-        for (final row in rows.take(maxRowsToShow))
+        for (final row in visibleRows)
           if (row.groupName == null || row.accounts.length == 1)
             _AccountRow(
               account: row.accounts.first,
-              dateRangeService: dateRangeService,
+              dateRangeService: widget.dateRangeService,
             )
           else
             _AccountGroupRow(
               groupName: row.groupName!,
               accounts: row.accounts,
-              dateRangeService: dateRangeService,
+              dateRangeService: widget.dateRangeService,
             ),
       ],
     );
