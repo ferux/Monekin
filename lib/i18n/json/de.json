@@ -760,7 +760,7 @@
     "currency-manager.descr": "Konfiguriere Deine Währung und deren Wechselkurse mit anderen",
     "preferred-currency": "Bevorzugte/Basis Währung",
     "update-rates": "Kurse aktualisieren",
-    "update-rates-loading": "Wechselkurse werden von Frankfurter abgerufen…",
+    "update-rates-loading": "Wechselkurse werden abgerufen…",
     "update-rates-success": {
       "one": "Heutiger Wechselkurs für 1 Währung aktualisiert",
       "other": "Heutige Wechselkurse für {{n}} Währungen aktualisiert"

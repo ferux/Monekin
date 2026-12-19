@@ -1,6 +1,6 @@
 import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:monekin/app/accounts/widgets/account_tile_style.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/app/categories/selectors/draggableScrollableKeyboardAware.mixin.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
@@ -209,13 +209,15 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
             },
             itemBuilder: (context, index) {
               final account = allAccounts[index];
-              final tileColor = excludedAccountsTileColor(context, [account]);
+              final title = Text(
+                account.label(),
+                style: accountNameStyle(context, account),
+              );
 
               if (!widget.allowMultiSelection) {
                 return RadioListTile(
                   value: account.id,
-                  tileColor: tileColor,
-                  title: Text(account.label()),
+                  title: title,
                   secondary: account.displayIcon(context),
                   groupValue: selectedAccounts.firstOrNull?.id,
                   onChanged: (value) {
@@ -229,8 +231,7 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
               } else {
                 return CheckboxListTile(
                   value: selectedAccounts.map((e) => e.id).contains(account.id),
-                  tileColor: tileColor,
-                  title: Text(account.label()),
+                  title: title,
                   secondary: account.displayIcon(context),
                   onChanged: (value) {
                     if (value == true) {

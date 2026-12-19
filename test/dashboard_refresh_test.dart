@@ -290,7 +290,7 @@ void main() {
     variant: TargetPlatformVariant({TargetPlatform.windows}),
   );
 
-  testWidgets('choose and disable a trip tag from the mobile dashboard', (
+  testWidgets('resume a remembered label from the mobile dashboard', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -300,22 +300,45 @@ void main() {
 
     final service = TagService.instance;
     final tag = Tag(id: 'test-trip', name: 'Beach trip', color: '#4385be');
+    final replacementTag = Tag(
+      id: 'test-trip-next',
+      name: 'City trip',
+      color: '#4385be',
+    );
     await tester.runAsync(() => service.insertTag(tag));
+    await tester.runAsync(() => service.insertTag(replacementTag));
     addTearDown(() => service.deleteTag(tag.id));
+    addTearDown(() => service.deleteTag(replacementTag.id));
 
     final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
-    await tester.pumpWidget(
-      TranslationProvider(
-        child: MaterialApp(
-          navigatorKey: navigatorKey,
-          theme: ThemeData(
-            colorScheme: scheme,
-            extensions: [AppColors.fromColorScheme(scheme)],
+    Future<void> pumpDashboard() {
+      return tester.pumpWidget(
+        TranslationProvider(
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            theme: ThemeData(
+              colorScheme: scheme,
+              extensions: [AppColors.fromColorScheme(scheme)],
+            ),
+            home: const Scaffold(
+              body: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(child: Text('User')),
+                    VacationModeButton(),
+                    Icon(Icons.visibility_rounded),
+                  ],
+                ),
+              ),
+            ),
           ),
-          home: const Scaffold(body: Center(child: VacationModeButton())),
         ),
-      ),
-    );
+      );
+    }
+
+    await pumpDashboard();
     await tester.tap(find.byTooltip(t.vacation.title));
     await waitUntil(
       tester,
@@ -339,6 +362,90 @@ void main() {
       await tester.runAsync(() => service.watchVacationTag().first),
       isNull,
     );
+    final remembered = await tester.runAsync(
+      () => service.watchVacationMode().first,
+    );
+    expect(remembered?.tag?.id, tag.id);
+    expect(remembered?.isEnabled, isFalse);
+
+    final renamedTag = tag.copyWith(name: 'A new name for Beach trip');
+    await tester.runAsync(() => service.updateTag(renamedTag));
+    await tester.pumpWidget(const SizedBox());
+    await pumpDashboard();
+
+    final resume = find.byTooltip(t.vacation.resume(tag: renamedTag.name));
+    await waitUntil(tester, () => resume.evaluate().isNotEmpty);
+    expect(find.byTooltip(t.vacation.title), findsOneWidget);
+    expect(find.text(renamedTag.name), findsOneWidget);
+    await tester.tap(resume);
+    await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
+    expect(find.text(t.vacation.trips_title), findsNothing);
+    expect(find.text(t.vacation.description), findsNothing);
+    expect(
+      (await tester.runAsync(() => service.watchVacationTag().first))?.id,
+      tag.id,
+    );
+
+    await tester.tap(find.byTooltip(t.vacation.stop));
+    await waitUntil(tester, () => resume.evaluate().isNotEmpty);
+    await tester.tap(find.byTooltip(t.vacation.title));
+    await waitUntil(
+      tester,
+      () => find.text(t.vacation.change_tag).evaluate().isNotEmpty,
+    );
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(t.vacation.change_tag));
+    await waitUntil(
+      tester,
+      () => find.text(replacementTag.name).evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(replacementTag.name));
+    await waitUntil(
+      tester,
+      () => find.text(replacementTag.name).evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+    final changed = await tester.runAsync(
+      () => service.watchVacationMode().first,
+    );
+    expect(changed?.tag?.id, replacementTag.id);
+    expect(changed?.isEnabled, isFalse);
+
+    await tester.tap(find.byType(SwitchListTile));
+    await waitUntil(
+      tester,
+      () => tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+    );
+    expect(find.text(t.vacation.description), findsNothing);
+    await tester.pageBack();
+    await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
+    expect(find.text(replacementTag.name), findsOneWidget);
+
+    final today = DateTime.now();
+    final trip = (await tester.runAsync(
+      () => VacationService.instance.createVacation(
+        name: 'Scheduled trip',
+        startDate: today,
+        endDate: today,
+      ),
+    ))!;
+    addTearDown(() => service.deleteTag(trip.id));
+
+    await waitUntil(tester, () => find.text(trip.name).evaluate().isNotEmpty);
+    expect(find.byTooltip(t.vacation.stop), findsNothing);
+    expect(find.byType(ActionChip), findsNothing);
+    await tester.tap(find.byTooltip(t.vacation.title));
+    final paused = find.text(
+      t.vacation.indefinite_paused(tag: replacementTag.name),
+    );
+    await waitUntil(tester, () => paused.evaluate().isNotEmpty);
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });

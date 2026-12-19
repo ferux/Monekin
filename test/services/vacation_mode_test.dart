@@ -2,6 +2,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_tags.dart';
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/models/tags/tag.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
@@ -52,25 +53,88 @@ void main() {
     );
   });
 
-  test('vacation follows the selected tag until disabled or deleted', () async {
+  test(
+    'an enabled legacy tag can be stopped and resumed with one action',
+    () async {
+      final db = AppDB.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final tags = TagService.forTesting(db);
+      await tags.insertTag(trip);
+
+      final mode = tags.watchVacationMode();
+      expect(await mode.first, (tag: null, isEnabled: false));
+      await tags.enableRememberedVacationTag();
+      expect(await mode.first, (tag: null, isEnabled: false));
+
+      await db.customStatement(
+        "INSERT INTO ferux_settings VALUES ('vacationTagId', ?)",
+        [trip.id],
+      );
+      db.markTablesUpdated([db.tags]);
+      expect(await mode.first, (tag: trip, isEnabled: true));
+
+      final stopped = mode.firstWhere((mode) => !mode.isEnabled);
+      await tags.setVacationTag(null);
+      expect(await stopped, (tag: trip, isEnabled: false));
+      expect(await tags.watchVacationTag().first, isNull);
+
+      await tags.setVacationTag(null);
+      final resumed = mode.firstWhere((mode) => mode.isEnabled);
+      await tags.enableRememberedVacationTag();
+      expect(await resumed, (tag: trip, isEnabled: true));
+      expect(await tags.watchVacationTag().first, trip);
+    },
+  );
+
+  test('changing the selection preserves enabled or paused mode', () async {
     final db = AppDB.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
     final tags = TagService.forTesting(db);
     await tags.insertTag(trip);
     await tags.insertTag(food);
 
-    expect(await tags.watchVacationTag().first, isNull);
+    final mode = tags.watchVacationMode();
     await tags.setVacationTag(trip);
-    expect((await tags.watchVacationTag().first)?.id, trip.id);
+    await tags.rememberVacationTag(food);
+    expect(await mode.first, (tag: food, isEnabled: true));
 
     await tags.setVacationTag(null);
-    expect(await tags.watchVacationTag().first, isNull);
-    await tags.setVacationTag(food);
-    await tags.deleteTag(trip.id);
-    expect((await tags.watchVacationTag().first)?.id, food.id);
+    await tags.rememberVacationTag(trip);
+    expect(await mode.first, (tag: trip, isEnabled: false));
 
-    await tags.deleteTag(food.id);
-    await tags.insertTag(food);
-    expect(await tags.watchVacationTag().first, isNull);
+    await tags.enableRememberedVacationTag();
+    expect(await mode.first, (tag: trip, isEnabled: true));
   });
+
+  test(
+    'deleting selected tags clears active and remembered selections',
+    () async {
+      final db = AppDB.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final tags = TagService.forTesting(db);
+      await tags.insertTag(trip);
+      await tags.insertTag(food);
+
+      final mode = tags.watchVacationMode();
+      await tags.setVacationTag(trip);
+      await tags.deleteTag(trip.id);
+      await tags.insertTag(trip);
+      expect(await mode.first, (tag: null, isEnabled: false));
+
+      await tags.rememberVacationTag(food);
+      await tags.deleteTag(food.id);
+      await tags.insertTag(food);
+      await tags.enableRememberedVacationTag();
+      expect(await mode.first, (tag: null, isEnabled: false));
+
+      await db.customStatement(
+        "INSERT INTO ferux_settings VALUES ('rememberedVacationTagId', 'missing-tag')",
+      );
+      await db.transaction(() => deleteOrphanedFeruxData(db));
+      expect(
+        await db.customSelect('SELECT * FROM ferux_settings').get(),
+        isEmpty,
+      );
+    },
+  );
 }

@@ -812,7 +812,7 @@
     "currency-manager.descr": "Configure your currency and its exchange rates with others",
     "preferred-currency": "Preferred/base currency",
     "update-rates": "Update rates",
-    "update-rates-loading": "Fetching exchange rates from Frankfurter…",
+    "update-rates-loading": "Fetching exchange rates…",
     "update-rates-success": {
       "one": "Today's exchange rate updated for 1 currency",
       "other": "Today's exchange rates updated for {{n}} currencies"
@@ -881,9 +881,11 @@
     "title": "Vacation mode",
     "description": "Choose a tag to add to new one-time expenses. You can remove it from any purchase.",
     "stop": "Turn off indefinite mode",
+    "resume": "Resume indefinite mode with {{tag}}",
     "trips_title": "Vacations",
     "indefinite": "Indefinite mode",
     "choose_tag": "Choose a label",
+    "change_tag": "Change label",
     "indefinite_paused": "{{tag}} · Paused during your current trip",
     "ongoing": "Ongoing",
     "upcoming": "Upcoming",

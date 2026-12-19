@@ -38,8 +38,8 @@ jobs:
 
       - name: Build universal APK
         run: |
-          # Keep Android version codes increasing across manual and tagged builds.
-          args=(--build-number="$GITHUB_RUN_NUMBER")
+          # Version code 4 was used by the local build after Actions run 3.
+          args=(--build-number="$((GITHUB_RUN_NUMBER + 1))")
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             args+=(--build-name="${GITHUB_REF_NAME#ferux-v}")
           fi

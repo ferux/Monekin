@@ -4,7 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/account_form.dart';
 import 'package:monekin/app/accounts/details/account_details.dart';
-import 'package:monekin/app/accounts/widgets/account_tile_style.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/extensions/string.extension.dart';
@@ -107,7 +107,6 @@ class _AllAccountsPageState extends State<AllAccountsPage> {
 
                 return ReorderableListTileStyling(
                   child: ListTile(
-                    tileColor: excludedAccountsTileColor(context, [account]),
                     onTap: () => RouteUtils.pushRoute(
                       AccountDetailsPage(
                         account: account,
@@ -126,6 +125,7 @@ class _AllAccountsPageState extends State<AllAccountsPage> {
                         Flexible(
                           child: Text(
                             account.label(),
+                            style: accountNameStyle(context, account),
                             softWrap: false,
                             overflow: TextOverflow.fade,
                           ),

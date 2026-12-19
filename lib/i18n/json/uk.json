@@ -760,7 +760,7 @@
     "currency-manager.descr": "Налаштуйте вашу валюту та її обмінні курси з іншими",
     "preferred-currency": "Перевагова/базова валюта",
     "update-rates": "Оновити курси",
-    "update-rates-loading": "Отримання курсів обміну від Frankfurter…",
+    "update-rates-loading": "Отримання курсів валют…",
     "update-rates-success": {
       "one": "Сьогоднішній курс оновлено для 1 валюти",
       "other": "Сьогоднішні курси оновлено для {{n}} валют"

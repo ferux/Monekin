@@ -760,7 +760,7 @@
     "currency-manager.descr": "Para biriminizi ve diğerleriyle döviz kurlarını yapılandırın",
     "preferred-currency": "Tercih edilen/temel para birimi",
     "update-rates": "Kurları güncelle",
-    "update-rates-loading": "Döviz kurları Frankfurter'dan alınıyor…",
+    "update-rates-loading": "Döviz kurları alınıyor…",
     "update-rates-success": {
       "one": "1 para birimi için bugünün döviz kuru güncellendi",
       "other": "{{n}} para birimi için bugünün döviz kurları güncellendi"

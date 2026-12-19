@@ -206,17 +206,16 @@ class Account extends AccountInDB {
     void Function()? onTap,
   }) {
     final isDark = isAppInDarkBrightness(context);
-    final palette = Theme.of(context).colorScheme;
     final accountColor = getComputedColor(context);
 
     return IconDisplayer(
       supportedIcon: icon,
-      mainColor: includeInAvailable
-          ? accountColor.lighten(isDark ? IconDisplayer.darkLightenFactor : 0)
-          : palette.onSurfaceVariant,
-      secondaryColor: includeInAvailable
-          ? accountColor.lighten(isDark ? 0 : IconDisplayer.darkLightenFactor)
-          : palette.surfaceContainerHigh,
+      mainColor: accountColor.lighten(
+        isDark ? IconDisplayer.darkLightenFactor : 0,
+      ),
+      secondaryColor: accountColor.lighten(
+        isDark ? 0 : IconDisplayer.darkLightenFactor,
+      ),
       displayMode: IconDisplayMode.polygon,
       size: size,
       borderRadius: 20,

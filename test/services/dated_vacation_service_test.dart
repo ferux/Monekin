@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
@@ -58,8 +59,22 @@ void main() {
 
       await tags.setVacationTag(null);
       expect(
+        (await vacations.watchActiveTag(DateTime(2026, 4, 12)).first)?.id,
+        trip.id,
+      );
+      expect(
         await vacations.watchActiveTag(DateTime(2026, 4, 13)).first,
         isNull,
+      );
+
+      await tags.enableRememberedVacationTag();
+      expect(
+        (await vacations.watchActiveTag(DateTime(2026, 4, 12)).first)?.id,
+        trip.id,
+      );
+      expect(
+        (await vacations.watchActiveTag(DateTime(2026, 4, 13)).first)?.id,
+        indefinite.id,
       );
     },
   );
@@ -114,9 +129,30 @@ void main() {
   );
 
   test(
-    'renames in both directions and keeps the tag when removing the trip',
+    'renames the trip and its linked expense tag without changing the tag ID',
     () async {
       final trip = await createTrip();
+      await _seedLedger(db);
+      await db
+          .into(db.transactions)
+          .insert(
+            TransactionInDB(
+              id: 'rail-ticket',
+              date: DateTime(2026, 4, 1),
+              accountID: 'account',
+              categoryID: 'category',
+              value: -50,
+              type: TransactionType.expense,
+              isHidden: false,
+            ),
+          );
+      await vacations.addExpenses(trip.id, ['rail-ticket']);
+      final expense = TransactionService.forTesting(db)
+          .getTransactionById('rail-ticket');
+
+      final originalTag = (await expense.first)!.tags.single;
+      expect((originalTag.id, originalTag.name), (trip.id, trip.name));
+
       final renamed = vacations.watchVacations().firstWhere(
         (trips) => trips.any((trip) => trip.name == 'Kyoto'),
       );
@@ -127,6 +163,8 @@ void main() {
         endDate: DateTime(2026, 4, 12),
       );
       expect((await renamed).single.id, trip.id);
+      final renamedTag = (await expense.first)!.tags.single;
+      expect((renamedTag.id, renamedTag.name), (trip.id, 'Kyoto'));
       expect(
         await vacations.watchActiveTag(DateTime(2026, 4, 10)).first,
         isNull,
@@ -141,6 +179,8 @@ void main() {
       await vacations.removeVacation(trip.id);
       expect(await vacations.watchVacations().first, isEmpty);
       expect((await tags.getTags().first).single.id, trip.id);
+      final retainedTag = (await expense.first)!.tags.single;
+      expect((retainedTag.id, retainedTag.name), (trip.id, 'Kyoto in spring'));
     },
   );
 

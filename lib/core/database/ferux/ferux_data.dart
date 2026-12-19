@@ -35,7 +35,7 @@ Future<void> deleteOrphanedFeruxData(AppDB db) async {
   await db.customUpdate(
     '''
     DELETE FROM ferux_settings
-    WHERE key = 'vacationTagId'
+    WHERE key IN ('vacationTagId', 'rememberedVacationTagId')
       AND NOT EXISTS (
         SELECT 1 FROM tags WHERE tags.id = ferux_settings.value
       )

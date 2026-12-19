@@ -3,7 +3,7 @@ import 'package:monekin/app/accounts/account_form.dart';
 import 'package:monekin/app/accounts/all_accounts_page.dart';
 import 'package:monekin/app/accounts/details/account_details.dart';
 import 'package:monekin/app/accounts/widgets/account_group.dart';
-import 'package:monekin/app/accounts/widgets/account_tile_style.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
@@ -126,12 +126,14 @@ class _AccountRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      tileColor: excludedAccountsTileColor(context, [account]),
       leading: Hero(
         tag: 'dashboard-page__account-icon-${account.id}',
         child: account.displayIcon(context, size: 26),
       ),
-      title: Text(account.label(showGroup: showGroup)),
+      title: Text(
+        account.label(showGroup: showGroup),
+        style: accountNameStyle(context, account),
+      ),
       subtitle: Text(account.formType.title(context)),
       onTap: () => RouteUtils.pushRoute(
         AccountDetailsPage(
@@ -211,14 +213,11 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
     final sharedCurrency = currencies.length == 1
         ? widget.accounts.first.currency
         : null;
-    final tileColor = excludedAccountsTileColor(context, widget.accounts);
 
     return ExpansionTile(
       key: ValueKey('dashboard-page__account-group-${widget.groupName}'),
       shape: const Border(),
       collapsedShape: const Border(),
-      backgroundColor: tileColor,
-      collapsedBackgroundColor: tileColor,
       childrenPadding: const EdgeInsets.only(left: 16),
       onExpansionChanged: (value) => setState(() => _isExpanded = value),
       leading: accountGroupIcon(context, widget.accounts, size: 26),

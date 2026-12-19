@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/models/exchange-rate/exchange_rate.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/core/utils/uuid.dart';
 
 class RateSyncResult {
@@ -13,71 +13,72 @@ class RateSyncResult {
 
   final int addedRates;
 
-  /// Codes of the currencies for which Frankfurter has no rate.
+  /// Currencies missing from the requested day's table.
   final List<String> unavailableCurrencies;
 
   /// Whether any request failed for network reasons (offline, timeout...).
   final bool connectionFailed;
 }
 
-enum _Outcome { added, skipped, unavailable, connectionFailed }
-
-/// Saves today's Frankfurter rate for every currency that already has a rate.
-/// Days that already have a rate are never overwritten.
+/// Fetch one snapshot for the tracked currencies still missing a rate today.
 Future<RateSyncResult> syncExchangeRates({
   required String preferredCurrency,
-  FrankfurterClient? client,
+  CurrencyApiClient? client,
   ExchangeRateService? exchangeRates,
   DateTime? now,
 }) async {
-  final ownsClient = client == null;
-  final frankfurter = client ?? FrankfurterClient();
   final service = exchangeRates ?? ExchangeRateService.instance;
+  final lastRates = await service.getExchangeRates().first;
+  final today = DateUtils.dateOnly(now ?? DateTime.now());
+  final missing = lastRates
+      .where((last) => !DateUtils.isSameDay(last.date, today))
+      .toList();
+  if (missing.isEmpty) {
+    return const RateSyncResult(
+      addedRates: 0,
+      unavailableCurrencies: [],
+      connectionFailed: false,
+    );
+  }
 
+  final api = client ?? CurrencyApiClient();
+  final DailyRates? table;
   try {
-    final lastRates = await service.getExchangeRates().first;
-    final today = DateUtils.dateOnly(now ?? DateTime.now());
-
-    Future<_Outcome> sync(ExchangeRate last) async {
-      if (DateUtils.isSameDay(last.date, today)) return _Outcome.skipped;
-
-      try {
-        final quote = await frankfurter.latest(
-          from: last.currencyCode,
-          to: preferredCurrency,
-        );
-
-        final inserted = await service.insertExchangeRateIfMissing(
-          ExchangeRate(
-            id: generateUUID(),
-            currency: last.currency,
-            date: today,
-            exchangeRate: quote.rate,
-          ),
-          expectedBaseCurrency: preferredCurrency,
-        );
-
-        return inserted ? _Outcome.added : _Outcome.skipped;
-      } on FrankfurterException catch (e) {
-        return e.notAvailable
-            ? _Outcome.unavailable
-            : _Outcome.connectionFailed;
-      } catch (_) {
-        return _Outcome.connectionFailed;
-      }
-    }
-
-    final outcomes = await Future.wait(lastRates.map(sync));
-
-    return RateSyncResult(
-      addedRates: outcomes.where((o) => o == _Outcome.added).length,
-      unavailableCurrencies: [
-        for (var i = 0; i < lastRates.length; i++)
-          if (outcomes[i] == _Outcome.unavailable) lastRates[i].currencyCode,
-      ],
-      connectionFailed: outcomes.contains(_Outcome.connectionFailed),
+    table = await api.fetch(today);
+  } on Exception {
+    return const RateSyncResult(
+      addedRates: 0,
+      unavailableCurrencies: [],
+      connectionFailed: true,
     );
   } finally {
-    if (ownsClient) frankfurter.close();
+    if (client == null) api.close();
   }
+
+  var added = 0;
+  final unavailable = <String>[];
+  for (final last in missing) {
+    final rate = table?.rate(from: last.currencyCode, to: preferredCurrency);
+    if (rate == null) {
+      unavailable.add(last.currencyCode);
+      continue;
+    }
+
+    final inserted = await service.insertExchangeRateIfMissing(
+      ExchangeRate(
+        id: generateUUID(),
+        currency: last.currency,
+        date: today,
+        exchangeRate: rate,
+      ),
+      expectedBaseCurrency: preferredCurrency,
+    );
+    if (inserted) added++;
+  }
+
+  return RateSyncResult(
+    addedRates: added,
+    unavailableCurrencies: unavailable,
+    connectionFailed: false,
+  );
 }

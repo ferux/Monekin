@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/core/presentation/theme.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 class ExchangeRateSourceIndicator extends StatelessWidget {
@@ -70,7 +70,7 @@ class ExchangeRateSourceIndicator extends StatelessWidget {
                         color: colors.onSurface,
                       ),
                     ),
-                    Text(frankfurterCredit, style: secondaryStyle),
+                    Text(currencyApiCredit, style: secondaryStyle),
                   ],
                 ),
               ),

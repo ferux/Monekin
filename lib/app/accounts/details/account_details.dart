@@ -8,7 +8,6 @@ import 'package:monekin/app/accounts/details/account_details_actions.dart';
 import 'package:monekin/app/accounts/details/account_snapshots.dart';
 import 'package:monekin/app/accounts/details/holdings_card.dart';
 import 'package:monekin/app/accounts/details/holdings_snapshot_card.dart';
-import 'package:monekin/app/accounts/widgets/account_tile_style.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/stats/widgets/fund_evolution_info.dart';
 import 'package:monekin/app/stats/widgets/movements_distribution/pie_chart_by_categories.dart';
@@ -131,7 +130,6 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
 
         return PageFramework(
           title: account.label(),
-          appBarBackgroundColor: excludedAccountsTileColor(context, [account]),
           subtitle: Text(
             [
               if (account.groupName != null) account.groupName!,

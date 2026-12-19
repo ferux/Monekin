@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/currencies/widgets/exchange_rate_source_indicator.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
@@ -45,7 +45,7 @@ void main() {
   ) async {
     await tester.pumpWidget(buildIndicator(rate: null));
 
-    expect(find.text(frankfurterCredit), findsNothing);
+    expect(find.text(currencyApiCredit), findsNothing);
     expect(find.byType(Card), findsNothing);
     expect(find.byType(IconButton), findsNothing);
   });
@@ -69,7 +69,7 @@ void main() {
     expect(find.byType(Chip), findsNothing);
     expect(find.byType(IconButton), findsNothing);
     expect(tester.getTopLeft(find.text(form.auto_filled)).dx, loadingStart);
-    expect(find.text(frankfurterCredit), findsOneWidget);
+    expect(find.text(currencyApiCredit), findsOneWidget);
   });
 
   testWidgets('a differing rate has an explicit, working use-value action', (
@@ -80,7 +80,7 @@ void main() {
     await tester.pumpWidget(buildIndicator(onUseValue: () => applied = true));
 
     expect(find.text(form.auto_value(rate: '0.89509')), findsOneWidget);
-    expect(find.text(frankfurterCredit), findsOneWidget);
+    expect(find.text(currencyApiCredit), findsOneWidget);
     expect(find.byType(Card), findsOneWidget);
     expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
     expect(find.byType(TextButton), findsNothing);
@@ -94,7 +94,7 @@ void main() {
     final form = t.currencies.exchange_rate_form;
     await tester.pumpWidget(buildIndicator());
     final differentBounds = tester.getRect(find.byType(Card));
-    final creditBounds = tester.getRect(find.text(frankfurterCredit));
+    final creditBounds = tester.getRect(find.text(currencyApiCredit));
     final textBounds = tester.getRect(
       find.text(form.auto_value(rate: '0.89509')),
     );
@@ -108,7 +108,7 @@ void main() {
 
     await tester.pumpWidget(buildIndicator(matchesRate: true));
     expect(tester.getRect(find.byType(Card)), differentBounds);
-    expect(tester.getRect(find.text(frankfurterCredit)), creditBounds);
+    expect(tester.getRect(find.text(currencyApiCredit)), creditBounds);
     expect(find.byType(IconButton), findsNothing);
   });
 
@@ -124,7 +124,7 @@ void main() {
     expect(find.byIcon(Icons.account_balance_rounded), findsOneWidget);
     expect(
       tester.getRect(find.byIcon(Icons.account_balance_rounded)).right,
-      lessThan(tester.getRect(find.text(frankfurterCredit)).left),
+      lessThan(tester.getRect(find.text(currencyApiCredit)).left),
     );
   });
 
@@ -147,7 +147,7 @@ void main() {
           final bounds = tester.getRect(
             find.byType(ExchangeRateSourceIndicator),
           );
-          final credit = tester.getRect(find.text(frankfurterCredit));
+          final credit = tester.getRect(find.text(currencyApiCredit));
           expect(credit.left, greaterThanOrEqualTo(bounds.left));
           expect(credit.right, lessThanOrEqualTo(bounds.right));
           if (state == 'different') {

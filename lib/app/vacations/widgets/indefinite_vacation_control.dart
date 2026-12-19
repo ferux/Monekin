@@ -18,9 +18,9 @@ class IndefiniteVacationControl extends StatefulWidget {
 }
 
 class _IndefiniteVacationControlState extends State<IndefiniteVacationControl> {
-  final _activeTag = TagService.instance.watchVacationTag();
+  final _mode = TagService.instance.watchVacationMode();
 
-  Future<void> _selectTag(BuildContext anchor, Tag? active) async {
+  Future<void> _selectTag(BuildContext anchor, Tag? remembered) async {
     final tags = await TagService.instance.getTags().first;
     if (!anchor.mounted) return;
 
@@ -43,7 +43,7 @@ class _IndefiniteVacationControlState extends State<IndefiniteVacationControl> {
                 ListTile(
                   leading: tag.displayIcon(),
                   title: Text(tag.name),
-                  selected: tag.id == active?.id,
+                  selected: tag.id == remembered?.id,
                   onTap: () => RouteUtils.popRoute(ModalResult(tag)),
                 ),
             ],
@@ -56,13 +56,20 @@ class _IndefiniteVacationControlState extends State<IndefiniteVacationControl> {
     final tag =
         choice.result ??
         await RouteUtils.showResponsiveForm<Tag>(const TagFormPage());
-    if (tag != null && mounted) await _setTag(tag);
+    if (tag == null || !mounted) return;
+
+    await _update(() {
+      final service = TagService.instance;
+      return remembered == null
+          ? service.setVacationTag(tag)
+          : service.rememberVacationTag(tag);
+    });
   }
 
-  Future<void> _setTag(Tag? tag) async {
+  Future<void> _update(Future<void> Function() save) async {
     final labels = Translations.of(context).vacation;
     try {
-      await TagService.instance.setVacationTag(tag);
+      await save();
     } catch (_) {
       if (mounted) MonekinSnackbar.error(SnackbarParams(labels.update_error));
     }
@@ -72,28 +79,55 @@ class _IndefiniteVacationControlState extends State<IndefiniteVacationControl> {
   Widget build(BuildContext context) {
     final labels = Translations.of(context).vacation;
     return Card(
-      child: StreamBuilder<Tag?>(
-        stream: _activeTag,
+      child: StreamBuilder<({Tag? tag, bool isEnabled})>(
+        stream: _mode,
         builder: (context, snapshot) {
-          final tag = snapshot.data;
-          final subtitle = switch (tag) {
-            null => labels.choose_tag,
-            _ when widget.isPaused => labels.indefinite_paused(tag: tag.name),
-            _ => tag.name,
-          };
+          if (snapshot.hasError) {
+            return ListTile(title: Text(labels.read_error));
+          }
+          final mode = snapshot.data;
+          if (mode == null) return const LinearProgressIndicator();
 
-          return ListTile(
-            leading: const Icon(Icons.beach_access_rounded),
-            title: Text(labels.indefinite),
-            subtitle: Text(subtitle),
-            onTap: () => _selectTag(context, tag),
-            trailing: tag == null
-                ? const Icon(Icons.chevron_right)
-                : IconButton(
-                    tooltip: labels.stop,
-                    icon: const Icon(Icons.close),
-                    onPressed: () => _setTag(null),
-                  ),
+          final rememberedTag = mode.tag;
+          if (rememberedTag == null) {
+            return ListTile(
+              leading: const Icon(Icons.beach_access_rounded),
+              title: Text(labels.indefinite),
+              subtitle: Text(labels.choose_tag),
+              onTap: () => _selectTag(context, null),
+              trailing: const Icon(Icons.chevron_right),
+            );
+          }
+
+          final isPaused = mode.isEnabled && widget.isPaused;
+          return Column(
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.beach_access_rounded),
+                title: Text(labels.indefinite),
+                subtitle: Text(
+                  isPaused
+                      ? labels.indefinite_paused(tag: rememberedTag.name)
+                      : rememberedTag.name,
+                ),
+                value: mode.isEnabled,
+                onChanged: (enabled) => _update(() {
+                  final service = TagService.instance;
+                  return enabled
+                      ? service.enableRememberedVacationTag()
+                      : service.setVacationTag(null);
+                }),
+              ),
+              const Divider(height: 1),
+              Builder(
+                builder: (context) => ListTile(
+                  leading: const Icon(Icons.label_outline),
+                  title: Text(labels.change_tag),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _selectTag(context, rememberedTag),
+                ),
+              ),
+            ],
           );
         },
       ),

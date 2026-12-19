@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/backup/backup_database_service.dart';
+import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
@@ -105,10 +106,11 @@ void main() {
       expect(card.read<String>('card_last_four'), '0042');
       expect(card.read<int>('is_card'), 1);
       expect(card.read<int>('include_in_available'), 0);
-      final activeTag = await database
-          .customSelect('SELECT value FROM ferux_settings')
-          .getSingle();
-      expect(activeTag.read<String>('value'), tagId);
+      final restoredMode = await TagService.forTesting(database)
+          .watchVacationMode()
+          .first;
+      expect(restoredMode.tag?.id, tagId);
+      expect(restoredMode.isEnabled, isTrue);
       expect(
         await database.customSelect('SELECT * FROM ferux_vacations').get(),
         isEmpty,
@@ -127,11 +129,14 @@ void main() {
       [expenseId],
     );
     await database.customStatement(
-      "INSERT INTO ferux_settings SELECT 'vacationTagId', id FROM tags LIMIT 1",
+      "INSERT INTO ferux_settings SELECT 'rememberedVacationTagId', id FROM tags LIMIT 1",
     );
     final tag = await database
         .customSelect('SELECT value FROM ferux_settings')
         .getSingle();
+    await database.customStatement(
+      "INSERT INTO ferux_settings VALUES ('vacationTagId', 'missing-tag')",
+    );
 
     await database.customStatement(
       'INSERT INTO ferux_accounts '
@@ -178,10 +183,15 @@ void main() {
     expect(restored.read<String>('transaction_id'), expenseId);
     expect(restored.read<double>('original_amount'), 20);
     expect(restored.read<int>('estimated'), 1);
-    final activeTag = await database
-        .customSelect('SELECT value FROM ferux_settings')
+    final validSetting = await database
+        .customSelect('SELECT key FROM ferux_settings')
         .getSingle();
-    expect(activeTag.read<String>('value'), tag.read<String>('value'));
+    expect(validSetting.read<String>('key'), 'rememberedVacationTagId');
+    final restoredMode = await TagService.forTesting(database)
+        .watchVacationMode()
+        .first;
+    expect(restoredMode.tag?.id, tag.read<String>('value'));
+    expect(restoredMode.isEnabled, isFalse);
   });
 
   test('rejects a future Ferux version and keeps the open database', () async {

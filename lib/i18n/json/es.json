@@ -775,7 +775,7 @@
     "currency-manager.descr": "Configura tu divisa y sus tipos de cambio con otras",
     "preferred-currency": "Divisa predeterminada/base",
     "update-rates": "Actualizar tipos",
-    "update-rates-loading": "Obteniendo tipos de cambio de Frankfurter…",
+    "update-rates-loading": "Obteniendo tipos de cambio…",
     "update-rates-success": {
       "one": "Tipo de cambio de hoy actualizado para 1 divisa",
       "other": "Tipos de cambio de hoy actualizados para {{n}} divisas"
