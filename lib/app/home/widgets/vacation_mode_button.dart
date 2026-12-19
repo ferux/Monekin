@@ -115,7 +115,7 @@ class _VacationModeButtonState extends State<VacationModeButton> {
               label: _tagLabel(label),
               tooltip: labels.title,
               onPressed: openVacations,
-              deleteButtonTooltipMessage: labels.stop,
+              deleteButtonTooltipMessage: currentTrip == null ? labels.stop : null,
               onDeleted: currentTrip == null
                   ? () => _setIndefiniteEnabled(false)
                   : null,

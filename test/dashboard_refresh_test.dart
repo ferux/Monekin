@@ -339,6 +339,14 @@ void main() {
     }
 
     await pumpDashboard();
+    Future<void> waitForRememberedTag(String name) => waitUntil(
+      tester,
+      () => find.descendant(
+        of: find.byType(SwitchListTile),
+        matching: find.text(name),
+      ).evaluate().isNotEmpty,
+    );
+
     await tester.tap(find.byTooltip(t.vacation.title));
     await waitUntil(
       tester,
@@ -349,7 +357,7 @@ void main() {
     await waitUntil(tester, () => find.text(tag.name).evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     await tester.tap(find.text(tag.name));
-    await waitUntil(tester, () => find.text(tag.name).evaluate().isNotEmpty);
+    await waitForRememberedTag(tag.name);
     await tester.pumpAndSettle();
     await tester.pageBack();
     await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
@@ -405,10 +413,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text(replacementTag.name));
-    await waitUntil(
-      tester,
-      () => find.text(replacementTag.name).evaluate().isNotEmpty,
-    );
+    await waitForRememberedTag(replacementTag.name);
     await tester.pumpAndSettle();
     final changed = await tester.runAsync(
       () => service.watchVacationMode().first,
@@ -424,7 +429,14 @@ void main() {
     expect(find.text(t.vacation.description), findsNothing);
     await tester.pageBack();
     await waitUntil(tester, () => find.byType(InputChip).evaluate().isNotEmpty);
-    expect(find.text(replacementTag.name), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(InputChip),
+        matching: find.text(replacementTag.name),
+      ),
+      findsOneWidget,
+    );
 
     final today = DateTime.now();
     final trip = (await tester.runAsync(
@@ -437,6 +449,8 @@ void main() {
     addTearDown(() => service.deleteTag(trip.id));
 
     await waitUntil(tester, () => find.text(trip.name).evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(tester.widget<InputChip>(find.byType(InputChip)).onDeleted, isNull);
     expect(find.byTooltip(t.vacation.stop), findsNothing);
     expect(find.byType(ActionChip), findsNothing);
     await tester.tap(find.byTooltip(t.vacation.title));
