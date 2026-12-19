@@ -5,6 +5,7 @@ class FadeIndexedStack extends StatefulWidget {
   final int index;
   final List<Widget> children;
   final Duration duration;
+  final double slideDistance;
   final AlignmentGeometry alignment;
   final TextDirection? textDirection;
   final StackFit sizing;
@@ -14,6 +15,7 @@ class FadeIndexedStack extends StatefulWidget {
     required this.index,
     required this.children,
     this.duration = const Duration(milliseconds: 250),
+    this.slideDistance = 0,
     this.alignment = AlignmentDirectional.topStart,
     this.textDirection,
     this.sizing = StackFit.loose,
@@ -28,20 +30,34 @@ class FadeIndexedStackState extends State<FadeIndexedStack>
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.duration,
+    value: 1,
   );
+  double _slideDirection = 1;
 
   @override
-  void didUpdateWidget(FadeIndexedStack oldWidget) {
-    if (widget.index != oldWidget.index) {
-      _controller.forward(from: 0.0);
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+
+    if (MediaQuery.disableAnimationsOf(context) && _controller.isAnimating) {
+      _controller.value = 1;
     }
-    super.didUpdateWidget(oldWidget);
   }
 
   @override
-  void initState() {
-    _controller.forward();
-    super.initState();
+  void didUpdateWidget(FadeIndexedStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.duration = widget.duration;
+
+    if (widget.duration == Duration.zero ||
+        MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1;
+      return;
+    }
+
+    if (widget.index != oldWidget.index) {
+      _slideDirection = widget.index > oldWidget.index ? 1 : -1;
+      _controller.forward(from: 0);
+    }
   }
 
   @override
@@ -52,14 +68,30 @@ class FadeIndexedStackState extends State<FadeIndexedStack>
 
   @override
   Widget build(BuildContext context) {
-    return FadeTransition(
-      opacity: _controller,
-      child: LazyIndexedStack(
-        index: widget.index,
-        alignment: widget.alignment,
-        textDirection: widget.textDirection,
-        sizing: widget.sizing,
-        children: widget.children,
+    final textDirection = widget.textDirection ?? Directionality.of(context);
+    final slideOffset = widget.slideDistance * _slideDirection;
+    final startOffset = textDirection == TextDirection.rtl
+        ? -slideOffset
+        : slideOffset;
+
+    return ClipRect(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          final progress = Curves.easeOutCubic.transform(_controller.value);
+
+          return Transform.translate(
+            offset: Offset(startOffset * (1 - progress), 0),
+            child: Opacity(opacity: 0.4 + 0.6 * progress, child: child),
+          );
+        },
+        child: LazyIndexedStack(
+          index: widget.index,
+          alignment: widget.alignment,
+          textDirection: widget.textDirection,
+          sizing: widget.sizing,
+          children: widget.children,
+        ),
       ),
     );
   }

@@ -30,11 +30,60 @@ class DashboardAccountList extends StatefulWidget {
   State<DashboardAccountList> createState() => _DashboardAccountListState();
 }
 
-class _DashboardAccountListState extends State<DashboardAccountList> {
+class _DashboardAccountListState extends State<DashboardAccountList>
+    with SingleTickerProviderStateMixin {
   final _accounts = AccountService.instance.getAccounts(
     predicate: (acc, curr) => acc.closingDate.isNull(),
   );
+  late final AnimationController _extraRowsController;
+  late final Animation<double> _extraRowsSize;
+  late final Animation<double> _chevronTurns;
   bool _showAll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _extraRowsController =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 240),
+          reverseDuration: const Duration(milliseconds: 200),
+        )..addStatusListener((status) {
+          // Keep the extra rows mounted until they finish collapsing.
+          if (status == AnimationStatus.dismissed) setState(() {});
+        });
+    _extraRowsSize = _extraRowsController.drive(
+      CurveTween(curve: Curves.fastOutSlowIn),
+    );
+    _chevronTurns = _extraRowsSize.drive(Tween<double>(begin: 0, end: 0.5));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) &&
+        _extraRowsController.isAnimating) {
+      _extraRowsController.value = _showAll ? 1 : 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _extraRowsController.dispose();
+    super.dispose();
+  }
+
+  void _toggleExtraRows() {
+    setState(() => _showAll = !_showAll);
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _extraRowsController.value = _showAll ? 1 : 0;
+    } else if (_showAll) {
+      _extraRowsController.forward();
+    } else {
+      _extraRowsController.reverse();
+    }
+  }
 
   void _openCreateAccountForm() {
     RouteUtils.showResponsiveForm(const AccountFormPage());
@@ -67,8 +116,11 @@ class _DashboardAccountListState extends State<DashboardAccountList> {
                   text: _showAll
                       ? t.ui_actions.show_less
                       : t.ui_actions.see_all_count(n: accounts!.length),
-                  icon: Icon(_showAll ? Icons.expand_less : Icons.expand_more),
-                  onButtonClick: () => setState(() => _showAll = !_showAll),
+                  icon: RotationTransition(
+                    turns: _chevronTurns,
+                    child: const Icon(Icons.expand_more),
+                  ),
+                  onButtonClick: _toggleExtraRows,
                 )
               : null,
           body: _buildBody(context, rows),
@@ -103,22 +155,39 @@ class _DashboardAccountListState extends State<DashboardAccountList> {
       );
     }
 
-    final visibleRows = _showAll ? rows : rows.take(widget.maxRowsToShow);
+    final visibleRows = rows.take(widget.maxRowsToShow);
+    final showExtraRows =
+        rows.length > widget.maxRowsToShow &&
+        (_showAll || !_extraRowsController.isDismissed);
+
     return Column(
       children: [
-        for (final row in visibleRows)
-          if (row.groupName == null || row.accounts.length == 1)
-            _AccountRow(
-              account: row.accounts.first,
-              dateRangeService: widget.dateRangeService,
-            )
-          else
-            _AccountGroupRow(
-              groupName: row.groupName!,
-              accounts: row.accounts,
-              dateRangeService: widget.dateRangeService,
+        ...visibleRows.map(_buildRow),
+        if (showExtraRows)
+          SizeTransition(
+            alignment: Alignment.topCenter,
+            sizeFactor: _extraRowsSize,
+            child: Column(
+              children: rows.skip(widget.maxRowsToShow).map(_buildRow).toList(),
             ),
+          ),
       ],
+    );
+  }
+
+  Widget _buildRow(AccountRowData row) {
+    if (row.groupName == null || row.accounts.length == 1) {
+      return _AccountRow(
+        account: row.accounts.first,
+        dateRangeService: widget.dateRangeService,
+      );
+    }
+
+    return _AccountGroupRow(
+      key: ValueKey(row.groupName),
+      groupName: row.groupName!,
+      accounts: row.accounts,
+      dateRangeService: widget.dateRangeService,
     );
   }
 }
@@ -198,6 +267,7 @@ class _AccountRow extends StatelessWidget {
 /// An expandable row that aggregates all the accounts of a group.
 class _AccountGroupRow extends StatefulWidget {
   const _AccountGroupRow({
+    super.key,
     required this.groupName,
     required this.accounts,
     required this.dateRangeService,
@@ -217,6 +287,7 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
   @override
   Widget build(BuildContext context) {
     final t = Translations.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     // Only a group whose accounts all share one currency can be summed as it
     // is; anything else has to go through the user preferred currency.
@@ -226,7 +297,12 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
         : null;
 
     return ExpansionTile(
-      key: ValueKey('dashboard-page__account-group-${widget.groupName}'),
+      // Changing the duration alone does not stop a running tile animation.
+      key: ValueKey(disableAnimations),
+      initiallyExpanded: _isExpanded,
+      expansionAnimationStyle: disableAnimations
+          ? AnimationStyle.noAnimation
+          : null,
       shape: const Border(),
       collapsedShape: const Border(),
       childrenPadding: const EdgeInsets.only(left: 16),
@@ -247,7 +323,9 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
           const SizedBox(width: 4),
           AnimatedRotation(
             turns: _isExpanded ? 0.5 : 0,
-            duration: const Duration(milliseconds: 200),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
             child: Icon(
               Icons.expand_more,
               size: 20,

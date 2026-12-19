@@ -26,6 +26,7 @@ import 'package:monekin/core/models/tags/tag.dart';
 import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
+import 'package:monekin/core/presentation/widgets/card_with_header.dart';
 import 'package:monekin/core/presentation/widgets/evolution_charts/evolution_card.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/presentation/widgets/expanding_segmented_tabs.dart';
@@ -114,31 +115,58 @@ void main() {
     fail('Dashboard did not deliver refreshed data');
   }
 
+  Future<void> pumpTabs(WidgetTester tester, Size size) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          scaffoldMessengerKey: snackbarKey,
+          theme: ThemeData(
+            colorScheme: scheme,
+            extensions: [AppColors.fromColorScheme(scheme)],
+          ),
+          home: PageSwitcher(key: tabsPageKey),
+        ),
+      ),
+    );
+  }
+
+  testWidgets('phone navigation moves the page and keeps the bar in place', (
+    tester,
+  ) async {
+    await pumpTabs(tester, const Size(400, 850));
+    final bar = find.byType(NavigationBar);
+    final barOrigin = tester.getTopLeft(bar);
+    final more = find.byKey(settingsPageKey);
+    await tester.tap(
+      find.descendant(of: bar, matching: find.text(t.more.title)),
+    );
+    await tester.pump();
+    final start = tester.getTopLeft(more).dx;
+
+    await tester.pump(const Duration(milliseconds: 80));
+    final intermediate = tester.getTopLeft(more).dx;
+    expect(tester.getTopLeft(bar), barOrigin);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(intermediate, lessThan(start));
+    expect(intermediate, greaterThan(tester.getTopLeft(more).dx));
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets(
     'refresh replaces cached queries and preserves page selections',
     (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(1400, 1000);
-      addTearDown(() {
-        tester.view.resetDevicePixelRatio();
-        tester.view.resetPhysicalSize();
-      });
       final historical = DatePeriod.customRange(DateTime(2020), DateTime(2021));
       appStateData[AppDataKey.lastDashboardDatePeriod] = historical
           .toJsonString();
-      final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
-      await tester.pumpWidget(
-        TranslationProvider(
-          child: MaterialApp(
-            scaffoldMessengerKey: snackbarKey,
-            theme: ThemeData(
-              colorScheme: scheme,
-              extensions: [AppColors.fromColorScheme(scheme)],
-            ),
-            home: PageSwitcher(key: tabsPageKey),
-          ),
-        ),
-      );
+      await pumpTabs(tester, const Size(1400, 1000));
       await waitUntil(tester, () {
         final cards = find.byType(EvolutionCard);
         return cards.evaluate().isNotEmpty &&
@@ -292,9 +320,7 @@ void main() {
     variant: TargetPlatformVariant({TargetPlatform.windows}),
   );
 
-  testWidgets('showing all accounts expands the card and keeps open groups', (
-    tester,
-  ) async {
+  Future<void> pumpAccountDashboard(WidgetTester tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 800);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -303,24 +329,29 @@ void main() {
     final extras = ['Daily', 'Reserve', 'Travel'];
     await tester.runAsync(() async {
       for (final (index, name) in extras.indexed) {
-        await db.into(db.accounts).insert(
-          AccountInDB(
-            id: name,
-            name: name,
-            iniValue: 0,
-            date: DateTime(2020),
-            type: AccountType.money,
-            trackingMode: AccountTrackingMode.transactions,
-            isSaving: false,
-            iconId: 'wallet',
-            displayOrder: index + 1,
-            currencyId: 'EUR',
-          ),
-        );
+        await db
+            .into(db.accounts)
+            .insert(
+              AccountInDB(
+                id: name,
+                name: name,
+                iniValue: 0,
+                date: DateTime(2020),
+                type: AccountType.money,
+                trackingMode: AccountTrackingMode.transactions,
+                isSaving: false,
+                iconId: 'wallet',
+                displayOrder: index + 1,
+                currencyId: 'EUR',
+              ),
+            );
       }
     });
-    addTearDown(() => (db.delete(db.accounts)
-      ..where((account) => account.id.isIn(extras))).go());
+    addTearDown(
+      () => (db.delete(
+        db.accounts,
+      )..where((account) => account.id.isIn(extras))).go(),
+    );
 
     final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
     await tester.pumpWidget(
@@ -339,29 +370,124 @@ void main() {
         ),
       ),
     );
+  }
 
+  testWidgets('account rows and footer animate in both directions', (
+    tester,
+  ) async {
+    await pumpAccountDashboard(tester);
     final seeAll = find.text(t.ui_actions.see_all_count(n: 5));
+    final showLess = find.text(t.ui_actions.show_less);
+    final footer = find.byType(CardFooterWithSingleButton);
+    final chevron = find.descendant(
+      of: footer,
+      matching: find.byType(RotationTransition),
+    );
+    final groupAccount = find.text('refresh-account');
+    final extraAccount = find.text('Travel');
+    double footerY() => tester.getTopLeft(footer).dy;
+    double turns() => tester.widget<RotationTransition>(chevron).turns.value;
+
     await waitUntil(tester, () => seeAll.evaluate().isNotEmpty);
     expect(find.text('Reserve'), findsOneWidget);
-    expect(find.text('Travel'), findsNothing);
+    expect(extraAccount, findsNothing);
     await tester.tap(find.text('Group'));
     await tester.pumpAndSettle();
-    expect(find.text('refresh-account'), findsOneWidget);
+    final groupAccountPosition = tester.getTopLeft(groupAccount);
+    final collapsedY = footerY();
 
-    await tester.ensureVisible(seeAll);
     await tester.tap(seeAll);
-    await tester.pumpAndSettle();
-    expect(navigatorKey.currentState!.canPop(), isFalse);
-    expect(find.text('Travel'), findsOneWidget);
-    expect(find.text('refresh-account'), findsOneWidget);
+    await tester.pump();
+    expect(footerY(), collapsedY);
+    await tester.pump(const Duration(milliseconds: 80));
+    final openingY = footerY();
+    expect(openingY, greaterThan(collapsedY));
+    expect(turns(), allOf(greaterThan(0), lessThan(0.5)));
+    expect(tester.getTopLeft(groupAccount), groupAccountPosition);
 
-    final showLess = find.text(t.ui_actions.show_less);
-    await tester.ensureVisible(showLess);
+    await tester.pumpAndSettle();
+    final expandedY = footerY();
+    final extraAccountElement = tester.element(extraAccount);
+    expect(expandedY, greaterThan(openingY));
+    expect(turns(), 0.5);
+    expect(navigatorKey.currentState!.canPop(), isFalse);
+
+    await tester.tap(showLess);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final closingY = footerY();
+    final closingTurns = turns();
+    expect(closingY, allOf(greaterThan(collapsedY), lessThan(expandedY)));
+    expect(closingTurns, allOf(greaterThan(0), lessThan(0.5)));
+    expect(tester.element(extraAccount), same(extraAccountElement));
+
+    await tester.tap(seeAll);
+    await tester.pump();
+    expect(footerY(), closeTo(closingY, 0.01));
+    expect(turns(), closeTo(closingTurns, 0.0001));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(footerY(), greaterThan(closingY));
+    expect(tester.element(extraAccount), same(extraAccountElement));
+    await tester.pumpAndSettle();
+
     await tester.tap(showLess);
     await tester.pumpAndSettle();
-    expect(find.text('Travel'), findsNothing);
+    expect(extraAccount, findsNothing);
     expect(seeAll, findsOneWidget);
-    expect(find.text('refresh-account'), findsOneWidget);
+    expect(footerY(), collapsedY);
+    expect(turns(), 0);
+    expect(tester.getTopLeft(groupAccount), groupAccountPosition);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('account list and group expansion respect reduced motion', (
+    tester,
+  ) async {
+    await pumpAccountDashboard(tester);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final seeAll = find.text(t.ui_actions.see_all_count(n: 5));
+    final showLess = find.text(t.ui_actions.show_less);
+    final group = find.byType(ExpansionTile);
+    final groupName = find.text('Group');
+    final groupAccount = find.text('refresh-account').hitTestable();
+    final extraAccount = find.text('Travel').hitTestable();
+
+    await waitUntil(tester, () => seeAll.evaluate().isNotEmpty);
+    await tester.tap(groupName);
+    await tester.tap(seeAll);
+    await tester.pump();
+    expect(groupAccount, findsNothing);
+    expect(extraAccount, findsNothing);
+
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pump();
+    expect(groupAccount, findsOneWidget);
+    expect(extraAccount, findsOneWidget);
+    expect(
+      tester.widget<ExpansionTile>(group).expansionAnimationStyle,
+      AnimationStyle.noAnimation,
+    );
+    expect(
+      tester.widget<AnimatedRotation>(find.byType(AnimatedRotation)).duration,
+      Duration.zero,
+    );
+
+    await tester.tap(showLess);
+    await tester.pump();
+    expect(find.text('Travel'), findsNothing);
+    expect(groupAccount, findsOneWidget);
+    await tester.tap(seeAll);
+    await tester.pump();
+    expect(extraAccount, findsOneWidget);
+
+    await tester.tap(groupName);
+    await tester.pump();
+    expect(groupAccount, findsNothing);
+    await tester.tap(groupName);
+    await tester.pump();
+    expect(groupAccount, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
