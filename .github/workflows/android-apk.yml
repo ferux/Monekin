@@ -1,7 +1,13 @@
 name: Android APK
+run-name: ${{ inputs.reserve_only && 'Reserve local APK number' || format('Android APK ({0})', github.ref_name) }}
 
 on:
   workflow_dispatch:
+    inputs:
+      reserve_only:
+        description: Reserve a version code for a local build and skip all jobs
+        type: boolean
+        default: false
   push:
     tags:
       - 'ferux-v[0-9]+.[0-9]+.[0-9]+'
@@ -10,10 +16,13 @@ permissions:
   contents: read
 
 jobs:
+  # A local build only needs the run number assigned at dispatch.
   checks:
+    if: ${{ !inputs.reserve_only }}
     uses: ./.github/workflows/flutter-checks.yml
 
   build:
+    if: ${{ !inputs.reserve_only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,14 +46,17 @@ jobs:
           dart run build_runner build
 
       - name: Build universal APK
-        run: |
-          # Version code 4 was used by the local build after Actions run 3.
-          args=(--build-number="$((GITHUB_RUN_NUMBER + 1))")
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            args+=(--build-name="${GITHUB_REF_NAME#ferux-v}")
-          fi
+        id: apk
+        run: scripts/build-android-apk.sh
 
-          flutter build apk --release "${args[@]}"
+      - name: Verify the APK version code
+        env:
+          EXPECTED_CODE: ${{ steps.apk.outputs.version_code }}
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          actual=$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest version-code "$apk")
+          echo "Expected versionCode $EXPECTED_CODE, found $actual"
+          test "$actual" = "$EXPECTED_CODE"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -56,7 +68,9 @@ jobs:
 
   sign:
     needs: [checks, build]
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.event.created)
+    if: >-
+      ${{ !inputs.reserve_only &&
+          (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.event.created)) }}
     runs-on: ubuntu-24.04
     environment: android-signing
     permissions: {}
