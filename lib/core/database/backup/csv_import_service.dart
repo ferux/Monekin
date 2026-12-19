@@ -13,6 +13,12 @@ import 'package:monekin/core/services/csv_import/csv_transaction_parser.dart';
 import 'package:monekin/core/services/supported_icon/supported_icon_service.dart';
 import 'package:monekin/core/utils/uuid.dart';
 
+typedef CsvAccountReference = ({String name, String? groupName});
+
+class CsvAccountMappingRequired implements Exception {
+  const CsvAccountMappingRequired();
+}
+
 /// What to use when a CSV row does not say it (or says something unknown)
 class CsvImportDefaults {
   const CsvImportDefaults({
@@ -38,6 +44,8 @@ class CsvImportPreview {
     required this.sample,
     required this.newAccountNames,
     required this.discardedTransfers,
+    required this.accountChoices,
+    required this.requiresAccountMapping,
   });
 
   /// Number of transactions that will be inserted
@@ -50,6 +58,9 @@ class CsvImportPreview {
 
   /// Transfers whose origin and destination end up in the same account
   final int discardedTransfers;
+
+  final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
+  final bool requiresAccountMapping;
 }
 
 class _ImportPlan {
@@ -61,6 +72,8 @@ class _ImportPlan {
     required this.accountsById,
     required this.categoriesById,
     required this.tagsById,
+    required this.accountChoices,
+    required this.requiresAccountMapping,
   });
 
   final List<TransactionInDB> transactions;
@@ -74,6 +87,8 @@ class _ImportPlan {
   final Map<String, AccountInDB> accountsById;
   final Map<String, Category> categoriesById;
   final Map<String, Tag> tagsById;
+  final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
+  final bool requiresAccountMapping;
 }
 
 /// Writes the transactions read from a CSV in the database
@@ -106,59 +121,162 @@ class CsvImportService {
 
   static const _unknownAccountName = 'Account imported';
 
+  CsvAccountReference _sourceAccount(ParsedCsvTransaction transaction) => (
+    name: transaction.accountName ?? _unknownAccountName,
+    groupName: transaction.accountGroupName,
+  );
+
+  CsvAccountReference _destinationAccount(ParsedCsvTransaction transaction) => (
+    name: transaction.receivingAccountName!,
+    groupName: transaction.receivingAccountGroupName,
+  );
+
+  CsvAccountReference _accountKey(CsvAccountReference reference) => (
+    name: reference.name.toLowerCase(),
+    groupName: reference.groupName ?? '',
+  );
+
   /// Matches the [transactions] with the accounts, categories and tags of the
   /// database, deciding which accounts have to be created. It does not write
   /// anything. Everything is loaded once, so it scales to very large files.
   Future<_ImportPlan> _plan(
     List<ParsedCsvTransaction> transactions,
     CsvImportDefaults defaults,
+    Map<CsvAccountReference, String> accountMappings,
+    String preferredCurrencyCode,
   ) async {
-    final preferredCurrencyCode = await _getPreferredCurrencyCode();
+    final accounts = await db.select(db.accounts).get();
+    final accountsById = {for (final account in accounts) account.id: account};
+    final accountsByName = <String, List<AccountInDB>>{};
+    final occupiedNames = <String, List<AccountInDB>>{};
 
-    final accountsByName = <String, AccountInDB>{
-      for (final acc in await db.select(db.accounts).get())
-        acc.name.toLowerCase(): acc,
+    for (final account in accounts) {
+      for (final name in {
+        account.name,
+        account.fullName,
+        account.shortName,
+      }.map((name) => name.toLowerCase()).toSet()) {
+        accountsByName.putIfAbsent(name, () => []).add(account);
+      }
+      occupiedNames
+          .putIfAbsent(account.name.toLowerCase(), () => [])
+          .add(account);
+    }
+
+    // Keep creation dates consistent across case variants of the same name.
+    final firstDates = <CsvAccountReference, DateTime>{};
+    final currenciesByAccount = <CsvAccountReference, String>{};
+    final currencyCodes = {
+      for (final currency in await db.select(db.currencies).get())
+        currency.code.toUpperCase(): currency.code,
     };
 
-    // A new account can not be older than its first transaction
-    final firstDateOfAccount = <String, DateTime>{};
+    void recordAccount(
+      CsvAccountReference reference,
+      DateTime date,
+      String? currency,
+    ) {
+      final key = _accountKey(reference);
+      final previous = firstDates[key];
+      if (previous == null || date.isBefore(previous)) firstDates[key] = date;
+
+      final code = currencyCodes[currency?.toUpperCase()];
+      if (code != null) currenciesByAccount.putIfAbsent(key, () => code);
+    }
+
     for (final tr in transactions) {
-      for (final name in [
-        tr.accountName ?? _unknownAccountName,
-        ?tr.receivingAccountName,
-      ]) {
-        final key = name.toLowerCase();
-        final current = firstDateOfAccount[key];
-        if (current == null || tr.date.isBefore(current)) {
-          firstDateOfAccount[key] = tr.date;
-        }
+      recordAccount(_sourceAccount(tr), tr.date, tr.accountCurrency);
+      if (tr.type.isTransfer) {
+        recordAccount(
+          _destinationAccount(tr),
+          tr.date,
+          tr.receivingAccountCurrency,
+        );
       }
     }
 
-    final newAccounts = <AccountInDB>[];
+    final newAccounts = <CsvAccountReference, AccountInDB>{};
+    final resolved = <CsvAccountReference, AccountInDB?>{};
+    final accountChoices = <CsvAccountReference, List<AccountInDB>>{};
 
-    AccountInDB resolveAccount(String name) {
-      final key = name.toLowerCase();
-      final known = accountsByName[key];
+    AccountInDB? requireChoice(
+      CsvAccountReference reference,
+      List<AccountInDB> candidates,
+    ) {
+      accountChoices[reference] = candidates;
+      final selectedId = accountMappings[reference];
+      for (final account in candidates) {
+        if (account.id == selectedId) return account;
+      }
 
-      if (known != null) return known;
-      if (defaults.account != null) return defaults.account!;
+      return null;
+    }
+
+    AccountInDB? resolveAccount(CsvAccountReference reference) {
+      final name = reference.name;
+      final groupName = reference.groupName;
+      final matches = accountsByName[name.toLowerCase()] ?? const [];
+      final candidates = groupName == null
+          ? matches
+          : matches
+                .where((account) => (account.groupName ?? '') == groupName)
+                .toList();
+      final hasExactFullName = candidates.any(
+        (account) =>
+            account.groupName?.isNotEmpty == true && account.fullName == name,
+      );
+      final exact = groupName != null || hasExactFullName
+          ? candidates
+                .where(
+                  (account) => account.name == name || account.fullName == name,
+                )
+                .toList()
+          : const <AccountInDB>[];
+
+      if (exact.length == 1) return exact.single;
+      if (candidates.length == 1) return candidates.single;
+      if (candidates.isNotEmpty) {
+        return requireChoice(reference, exact.isEmpty ? candidates : exact);
+      }
+
+      if (defaults.account != null) return defaults.account;
+
+      final key = _accountKey(reference);
+      final alreadyPlanned = newAccounts[key];
+      if (alreadyPlanned != null) return alreadyPlanned;
+
+      final storedName =
+          groupName == null ||
+              groupName.isEmpty ||
+              name.startsWith('$groupName.')
+          ? name
+          : buildGroupedAccountName(name, groupName);
+      final conflicts = occupiedNames[storedName.toLowerCase()] ?? const [];
+      if (conflicts.isNotEmpty) {
+        return requireChoice(
+          reference,
+          conflicts
+              .where((account) => accountsById.containsKey(account.id))
+              .toList(),
+        );
+      }
 
       final created = AccountInDB(
         id: generateUUID(),
-        name: name,
+        name: storedName,
+        groupName: groupName == '' ? null : groupName,
         iniValue: 0,
         displayOrder: 10,
-        date: firstDateOfAccount[key] ?? DateTime.now(),
+        date: firstDates[key]!,
         type: AccountType.money,
         isSaving: false,
         trackingMode: AccountTrackingMode.transactions,
         iconId: SupportedIconService.instance.defaultSupportedIcon.id,
-        currencyId: preferredCurrencyCode,
+        currencyId: currenciesByAccount[key] ?? preferredCurrencyCode,
       );
 
-      newAccounts.add(created);
-      accountsByName[key] = created;
+      newAccounts[key] = created;
+      occupiedNames[created.name.toLowerCase()] = [created];
 
       return created;
     }
@@ -185,12 +303,21 @@ class CsvImportService {
     };
 
     for (final tr in transactions) {
-      final account = resolveAccount(tr.accountName ?? _unknownAccountName);
+      final source = _sourceAccount(tr);
+      final account = resolved.putIfAbsent(
+        source,
+        () => resolveAccount(source),
+      );
       final isTransfer = tr.type.isTransfer;
 
       AccountInDB? receivingAccount;
       if (isTransfer) {
-        receivingAccount = resolveAccount(tr.receivingAccountName!);
+        final destination = _destinationAccount(tr);
+        receivingAccount = resolved.putIfAbsent(
+          destination,
+          () => resolveAccount(destination),
+        );
+        if (receivingAccount == null || account == null) continue;
 
         // Possible if the default account replaces both ends of the transfer
         if (receivingAccount.id == account.id) {
@@ -198,6 +325,7 @@ class CsvImportService {
           continue;
         }
       }
+      if (account == null) continue;
 
       final found = tr.categoryName == null
           ? null
@@ -240,14 +368,17 @@ class CsvImportService {
     return _ImportPlan(
       transactions: toInsert,
       tagLinks: tagLinks,
-      newAccounts: newAccounts,
+      newAccounts: newAccounts.values.toList(),
       discardedTransfers: discardedTransfers,
       accountsById: {
-        for (final acc in [...accountsByName.values, ?defaults.account])
-          acc.id: acc,
+        ...accountsById,
+        for (final account in [...newAccounts.values, ?defaults.account])
+          account.id: account,
       },
       categoriesById: usedCategories,
       tagsById: {for (final tag in tags) tag.id: tag},
+      accountChoices: accountChoices,
+      requiresAccountMapping: resolved.values.contains(null),
     );
   }
 
@@ -256,14 +387,18 @@ class CsvImportService {
     List<ParsedCsvTransaction> transactions,
     CsvImportDefaults defaults, {
     int sampleSize = 5,
+    Map<CsvAccountReference, String> accountMappings = const {},
   }) async {
-    final plan = await _plan(transactions, defaults);
+    final plan = await _plan(
+      transactions,
+      defaults,
+      accountMappings,
+      await _getPreferredCurrencyCode(),
+    );
 
     final currencies = {
-      for (final c
-          in await CurrencyService.instance.getAllCurrencies().first ??
-              <CurrencyInDB>[])
-        c.code: c,
+      for (final currency in await db.select(db.currencies).get())
+        currency.code: currency,
     };
 
     MoneyTransaction toMoneyTransaction(TransactionInDB tr) {
@@ -304,6 +439,8 @@ class CsvImportService {
           .toList(),
       newAccountNames: plan.newAccounts.map((e) => e.name).toList(),
       discardedTransfers: plan.discardedTransfers,
+      accountChoices: plan.accountChoices,
+      requiresAccountMapping: plan.requiresAccountMapping,
     );
   }
 
@@ -313,11 +450,19 @@ class CsvImportService {
   /// transactions.
   Future<int> importTransactions(
     List<ParsedCsvTransaction> transactions,
-    CsvImportDefaults defaults,
-  ) async {
-    final plan = await _plan(transactions, defaults);
+    CsvImportDefaults defaults, {
+    Map<CsvAccountReference, String> accountMappings = const {},
+  }) async {
+    final preferredCurrencyCode = await _getPreferredCurrencyCode();
+    final count = await db.transaction(() async {
+      final plan = await _plan(
+        transactions,
+        defaults,
+        accountMappings,
+        preferredCurrencyCode,
+      );
+      if (plan.requiresAccountMapping) throw const CsvAccountMappingRequired();
 
-    await db.transaction(() async {
       await db.batch((batch) {
         batch.insertAll(db.accounts, plan.newAccounts);
         batch.insertAll(db.transactions, plan.transactions);
@@ -327,11 +472,13 @@ class CsvImportService {
               TransactionTag(transactionID: entry.key, tagID: tagId),
         ], mode: InsertMode.insertOrIgnore);
       });
+
+      return plan.transactions.length;
     });
 
     // To update the getAccountsData() function results
     db.markTablesUpdated([db.accounts]);
 
-    return plan.transactions.length;
+    return count;
   }
 }

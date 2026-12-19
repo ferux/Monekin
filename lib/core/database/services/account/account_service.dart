@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
@@ -20,18 +21,89 @@ class AccountService {
   AccountService._(this.db);
   static final AccountService instance = AccountService._(AppDB.instance);
 
+  @visibleForTesting
+  AccountService.forTesting(this.db);
+
   Future<int> insertAccount(AccountInDB account) {
-    return db.into(db.accounts).insert(account);
+    return db.transaction(() async {
+      await _validateAccountName(account);
+
+      final rowId = await db.into(db.accounts).insert(account);
+      if (account is Account) await _saveAccountExtension(account);
+
+      return rowId;
+    });
   }
 
   Future<bool> updateAccount(AccountInDB account) {
-    return db.update(db.accounts).replace(account);
+    return db.transaction(() async {
+      final currentAccount = await (db.select(
+        db.accounts,
+      )..where((row) => row.id.equals(account.id))).getSingleOrNull();
+
+      if (currentAccount == null) return false;
+
+      if (currentAccount.name != account.name ||
+          currentAccount.groupName != account.groupName) {
+        await _validateAccountName(account);
+      }
+
+      final updated = await db.update(db.accounts).replace(account);
+      if (updated && account is Account) await _saveAccountExtension(account);
+
+      return updated;
+    });
+  }
+
+  Future<void> _validateAccountName(AccountInDB account) async {
+    final existingAccounts = await db.select(db.accounts).get();
+    if (existingAccounts.any((other) => other.conflictsWithName(account))) {
+      throw const AccountNameConflict();
+    }
+  }
+
+  Future<void> _saveAccountExtension(Account account) async {
+    final isCard = account.formType == AccountFormType.card;
+
+    if (!isCard && account.includeInAvailable) {
+      await db.customUpdate(
+        'DELETE FROM ferux_accounts WHERE account_id = ?',
+        variables: [Variable.withString(account.id)],
+        updates: {db.accounts},
+      );
+      return;
+    }
+
+    await db.customUpdate(
+      '''
+      INSERT INTO ferux_accounts (
+        account_id, is_card, card_last_four, include_in_available
+      ) VALUES (?, ?, ?, ?)
+      ON CONFLICT(account_id) DO UPDATE SET
+        is_card = excluded.is_card,
+        card_last_four = excluded.card_last_four,
+        include_in_available = excluded.include_in_available
+      ''',
+      variables: [
+        Variable.withString(account.id),
+        Variable.withInt(isCard ? 1 : 0),
+        Variable<String>(isCard ? account.cardLastFour : null),
+        Variable.withInt(account.includeInAvailable ? 1 : 0),
+      ],
+      updates: {db.accounts},
+    );
   }
 
   Future<int> deleteAccount(String accountId) {
-    return (db.delete(
-      db.accounts,
-    )..where((tbl) => tbl.id.equals(accountId))).go();
+    return db.transaction(() async {
+      final deleted = await (db.delete(
+        db.accounts,
+      )..where((row) => row.id.equals(accountId))).go();
+
+      await deleteOrphanedFeruxData(db);
+
+      return deleted;
+    });
   }
 
   Stream<List<Account>> getAccounts({
@@ -48,6 +120,52 @@ class AccountService {
               (acc, curr) => OrderBy([OrderingTerm.asc(acc.displayOrder)]),
           limit: (a, currency) => Limit(limit ?? -1, offset),
         )
+        .watch()
+        .asyncMap(_loadAccountExtensions);
+  }
+
+  Future<List<Account>> _loadAccountExtensions(List<Account> accounts) async {
+    if (accounts.isEmpty) return accounts;
+
+    final rows = await db.customSelect('''
+      SELECT account_id, is_card, card_last_four, include_in_available
+      FROM ferux_accounts
+    ''').get();
+    final extensionByAccountId = {
+      for (final row in rows) row.read<String>('account_id'): row,
+    };
+
+    return [
+      for (final account in accounts)
+        if (extensionByAccountId[account.id] case final savedOptions?)
+          Account.fromDB(
+            account,
+            account.currency,
+            isCard: savedOptions.read<int>('is_card') == 1,
+            cardLastFour: savedOptions.readNullable<String>('card_last_four'),
+            includeInAvailable:
+                savedOptions.read<int>('include_in_available') == 1,
+          )
+        else
+          account,
+    ];
+  }
+
+  Stream<List<String>> watchAvailableAccountIds() {
+    return db
+        .customSelect(
+          '''
+          SELECT accounts.id
+          FROM accounts
+          LEFT JOIN ferux_accounts ON ferux_accounts.account_id = accounts.id
+          WHERE accounts.type = ?
+            AND COALESCE(ferux_accounts.include_in_available, 1) = 1
+          ORDER BY accounts.id
+          ''',
+          variables: [Variable.withString(AccountType.money.name)],
+          readsFrom: {db.accounts},
+        )
+        .map((row) => row.read<String>('id'))
         .watch();
   }
 

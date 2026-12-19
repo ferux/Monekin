@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/account_form.dart';
-import 'package:monekin/app/accounts/all_accounts_page.dart';
 import 'package:monekin/app/accounts/details/account_details.dart';
 import 'package:monekin/app/accounts/widgets/account_group.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
@@ -16,7 +16,7 @@ import 'package:skeletonizer/skeletonizer.dart';
 
 /// A vertical list of the user's active accounts, where the accounts sharing a
 /// group are collapsed into an expandable row.
-class DashboardAccountList extends StatelessWidget {
+class DashboardAccountList extends StatefulWidget {
   const DashboardAccountList({
     super.key,
     required this.dateRangeService,
@@ -25,6 +25,65 @@ class DashboardAccountList extends StatelessWidget {
 
   final DatePeriodState dateRangeService;
   final int maxRowsToShow;
+
+  @override
+  State<DashboardAccountList> createState() => _DashboardAccountListState();
+}
+
+class _DashboardAccountListState extends State<DashboardAccountList>
+    with SingleTickerProviderStateMixin {
+  final _accounts = AccountService.instance.getAccounts(
+    predicate: (acc, curr) => acc.closingDate.isNull(),
+  );
+  late final AnimationController _extraRowsController;
+  late final Animation<double> _extraRowsSize;
+  late final Animation<double> _chevronTurns;
+  bool _showAll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _extraRowsController =
+        AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 240),
+          reverseDuration: const Duration(milliseconds: 200),
+        )..addStatusListener((status) {
+          // Keep the extra rows mounted until they finish collapsing.
+          if (status == AnimationStatus.dismissed) setState(() {});
+        });
+    _extraRowsSize = _extraRowsController.drive(
+      CurveTween(curve: Curves.fastOutSlowIn),
+    );
+    _chevronTurns = _extraRowsSize.drive(Tween<double>(begin: 0, end: 0.5));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) &&
+        _extraRowsController.isAnimating) {
+      _extraRowsController.value = _showAll ? 1 : 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _extraRowsController.dispose();
+    super.dispose();
+  }
+
+  void _toggleExtraRows() {
+    setState(() => _showAll = !_showAll);
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _extraRowsController.value = _showAll ? 1 : 0;
+    } else if (_showAll) {
+      _extraRowsController.forward();
+    } else {
+      _extraRowsController.reverse();
+    }
+  }
 
   void _openCreateAccountForm() {
     RouteUtils.showResponsiveForm(const AccountFormPage());
@@ -35,14 +94,12 @@ class DashboardAccountList extends StatelessWidget {
     final t = Translations.of(context);
 
     return StreamBuilder(
-      stream: AccountService.instance.getAccounts(
-        predicate: (acc, curr) => acc.closingDate.isNull(),
-      ),
+      stream: _accounts,
       builder: (context, snapshot) {
         final accounts = snapshot.data;
         final rows = accounts == null ? null : groupAccounts(accounts);
         final isEmpty = rows != null && rows.isEmpty;
-        final hasHiddenRows = (rows?.length ?? 0) > maxRowsToShow;
+        final canExpand = (rows?.length ?? 0) > widget.maxRowsToShow;
 
         return CardWithHeader(
           title: t.home.my_accounts,
@@ -54,11 +111,16 @@ class DashboardAccountList extends StatelessWidget {
             text: t.account.form.create,
             onTap: _openCreateAccountForm,
           ),
-          footer: hasHiddenRows
+          footer: canExpand
               ? CardFooterWithSingleButton(
-                  text: t.ui_actions.see_all_count(n: accounts!.length),
-                  onButtonClick: () =>
-                      RouteUtils.pushRoute(const AllAccountsPage()),
+                  text: _showAll
+                      ? t.ui_actions.show_less
+                      : t.ui_actions.see_all_count(n: accounts!.length),
+                  icon: RotationTransition(
+                    turns: _chevronTurns,
+                    child: const Icon(Icons.expand_more),
+                  ),
+                  onButtonClick: _toggleExtraRows,
                 )
               : null,
           body: _buildBody(context, rows),
@@ -73,7 +135,8 @@ class DashboardAccountList extends StatelessWidget {
     if (rows == null) {
       return Column(
         children: [
-          for (var i = 0; i < maxRowsToShow; i++) const _AccountRowSkeleton(),
+          for (var i = 0; i < widget.maxRowsToShow; i++)
+            const _AccountRowSkeleton(),
         ],
       );
     }
@@ -92,30 +155,53 @@ class DashboardAccountList extends StatelessWidget {
       );
     }
 
+    final visibleRows = rows.take(widget.maxRowsToShow);
+    final showExtraRows =
+        rows.length > widget.maxRowsToShow &&
+        (_showAll || !_extraRowsController.isDismissed);
+
     return Column(
       children: [
-        for (final row in rows.take(maxRowsToShow))
-          if (row.groupName == null || row.accounts.length == 1)
-            _AccountRow(
-              account: row.accounts.first,
-              dateRangeService: dateRangeService,
-            )
-          else
-            _AccountGroupRow(
-              groupName: row.groupName!,
-              accounts: row.accounts,
-              dateRangeService: dateRangeService,
+        ...visibleRows.map(_buildRow),
+        if (showExtraRows)
+          SizeTransition(
+            alignment: Alignment.topCenter,
+            sizeFactor: _extraRowsSize,
+            child: Column(
+              children: rows.skip(widget.maxRowsToShow).map(_buildRow).toList(),
             ),
+          ),
       ],
+    );
+  }
+
+  Widget _buildRow(AccountRowData row) {
+    if (row.groupName == null || row.accounts.length == 1) {
+      return _AccountRow(
+        account: row.accounts.first,
+        dateRangeService: widget.dateRangeService,
+      );
+    }
+
+    return _AccountGroupRow(
+      key: ValueKey(row.groupName),
+      groupName: row.groupName!,
+      accounts: row.accounts,
+      dateRangeService: widget.dateRangeService,
     );
   }
 }
 
 class _AccountRow extends StatelessWidget {
-  const _AccountRow({required this.account, required this.dateRangeService});
+  const _AccountRow({
+    required this.account,
+    required this.dateRangeService,
+    this.showGroup = true,
+  });
 
   final Account account;
   final DatePeriodState dateRangeService;
+  final bool showGroup;
 
   @override
   Widget build(BuildContext context) {
@@ -124,8 +210,11 @@ class _AccountRow extends StatelessWidget {
         tag: 'dashboard-page__account-icon-${account.id}',
         child: account.displayIcon(context, size: 26),
       ),
-      title: Text(account.name),
-      subtitle: Text(account.type.title(context)),
+      title: Text(
+        account.label(showGroup: showGroup),
+        style: accountNameStyle(context, account),
+      ),
+      subtitle: Text(account.formType.title(context)),
       onTap: () => RouteUtils.pushRoute(
         AccountDetailsPage(
           account: account,
@@ -137,10 +226,10 @@ class _AccountRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountMoney(account: account),
             builder: (context, snapshot) {
-              final amount = snapshot.data ?? 0.0;
+              final amount = snapshot.data;
+              if (amount == null) return const SizedBox.shrink();
 
               return CurrencyDisplayer(
                 amountToConvert: amount,
@@ -153,7 +242,6 @@ class _AccountRow extends StatelessWidget {
             },
           ),
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsBalanceRelativeChange(
               accounts: [account],
               startDate: dateRangeService.startDate,
@@ -161,8 +249,11 @@ class _AccountRow extends StatelessWidget {
               convertToPreferredCurrency: false,
             ),
             builder: (context, snapshot) {
+              final change = snapshot.data;
+              if (change == null) return const SizedBox.shrink();
+
               return TrendingValue(
-                percentage: snapshot.data ?? 0,
+                percentage: change,
                 decimalDigits: 0,
                 fontSize: 12,
                 padding: EdgeInsets.zero,
@@ -178,6 +269,7 @@ class _AccountRow extends StatelessWidget {
 /// An expandable row that aggregates all the accounts of a group.
 class _AccountGroupRow extends StatefulWidget {
   const _AccountGroupRow({
+    super.key,
     required this.groupName,
     required this.accounts,
     required this.dateRangeService,
@@ -197,6 +289,7 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
   @override
   Widget build(BuildContext context) {
     final t = Translations.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     // Only a group whose accounts all share one currency can be summed as it
     // is; anything else has to go through the user preferred currency.
@@ -206,7 +299,12 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
         : null;
 
     return ExpansionTile(
-      key: ValueKey('dashboard-page__account-group-${widget.groupName}'),
+      // Changing the duration alone does not stop a running tile animation.
+      key: ValueKey(disableAnimations),
+      initiallyExpanded: _isExpanded,
+      expansionAnimationStyle: disableAnimations
+          ? AnimationStyle.noAnimation
+          : null,
       shape: const Border(),
       collapsedShape: const Border(),
       childrenPadding: const EdgeInsets.only(left: 16),
@@ -227,7 +325,9 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
           const SizedBox(width: 4),
           AnimatedRotation(
             turns: _isExpanded ? 0.5 : 0,
-            duration: const Duration(milliseconds: 200),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
             child: Icon(
               Icons.expand_more,
               size: 20,
@@ -241,13 +341,13 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsMoney(
               accountIds: widget.accounts.map((a) => a.id),
               convertToPreferredCurrency: sharedCurrency == null,
             ),
             builder: (context, snapshot) {
-              final amount = snapshot.data ?? 0.0;
+              final amount = snapshot.data;
+              if (amount == null) return const SizedBox.shrink();
 
               return CurrencyDisplayer(
                 amountToConvert: amount,
@@ -260,7 +360,6 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
             },
           ),
           StreamBuilder(
-            initialData: 0.0,
             stream: AccountService.instance.getAccountsBalanceRelativeChange(
               accounts: widget.accounts,
               startDate: widget.dateRangeService.startDate,
@@ -268,8 +367,11 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
               convertToPreferredCurrency: sharedCurrency == null,
             ),
             builder: (context, snapshot) {
+              final change = snapshot.data;
+              if (change == null) return const SizedBox.shrink();
+
               return TrendingValue(
-                percentage: snapshot.data ?? 0,
+                percentage: change,
                 decimalDigits: 0,
                 fontSize: 12,
                 padding: EdgeInsets.zero,
@@ -283,6 +385,7 @@ class _AccountGroupRowState extends State<_AccountGroupRow> {
           _AccountRow(
             account: account,
             dateRangeService: widget.dateRangeService,
+            showGroup: false,
           ),
       ],
     );

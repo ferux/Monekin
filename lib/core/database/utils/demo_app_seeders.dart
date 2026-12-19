@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:drift/drift.dart' show TableInfo, Value;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/category/category_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
@@ -482,6 +483,8 @@ Future<void> deleteAllUserData() async {
     ]) {
       await db.delete(table).go();
     }
+
+    await clearFeruxData(db);
   });
 }
 

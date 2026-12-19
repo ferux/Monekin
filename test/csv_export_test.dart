@@ -5,6 +5,8 @@ import 'package:monekin/core/database/backup/backup_database_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/services/csv_import/csv_import_templates.dart';
+import 'package:monekin/core/services/csv_import/csv_transaction_parser.dart';
 
 const _eur = CurrencyInDB(
   code: 'EUR',
@@ -24,18 +26,20 @@ const _usd = CurrencyInDB(
   type: 0,
 );
 
-AccountInDB _account(String id, String currencyId) => AccountInDB(
-  id: id,
-  name: id,
-  iniValue: 0,
-  date: DateTime(2026),
-  type: AccountType.money,
-  isSaving: false,
-  trackingMode: AccountTrackingMode.transactions,
-  iconId: 'wallet',
-  displayOrder: 0,
-  currencyId: currencyId,
-);
+AccountInDB _account(String id, String currencyId, {String? groupName}) =>
+    AccountInDB(
+      id: id,
+      name: id,
+      groupName: groupName,
+      iniValue: 0,
+      date: DateTime(2026),
+      type: AccountType.money,
+      isSaving: false,
+      trackingMode: AccountTrackingMode.transactions,
+      iconId: 'wallet',
+      displayOrder: 0,
+      currencyId: currencyId,
+    );
 
 const _tag = TagInDB(id: 'tag', name: 'Trip', color: 'FF0000', displayOrder: 0);
 
@@ -102,5 +106,56 @@ void main() {
 
     expect(rows, hasLength(2));
     expect(rows[1].sublist(5), ['Bank', 'EUR', 'Food', 'Restaurants', '']);
+  });
+
+  test('round-trips both grouped transfer legs and their currencies', () {
+    final transfers = [
+      for (final (id, origin, destination) in [
+        ('first', 'Bank.A', 'Bank B'),
+        ('second', 'Bank B', 'Bank.A'),
+      ])
+        MoneyTransaction(
+          id: id,
+          date: DateTime(2026, 5, 15),
+          value: 100,
+          valueInDestiny: 110,
+          isHidden: false,
+          type: TransactionType.transfer,
+          account: _account('$origin.Main', 'EUR', groupName: origin),
+          accountCurrency: _eur,
+          receivingAccount: _account(
+            '$destination.Main',
+            'USD',
+            groupName: destination,
+          ),
+          receivingAccountCurrency: _usd,
+          currentValueInPreferredCurrency: 100,
+          tags: const [],
+        ),
+    ];
+    final rows = _export(transfers)
+        .map((row) => row.map((cell) => cell.toString()).toList())
+        .toList();
+
+    expect(rows.first.last, 'Account group');
+    expect(rows[1][5], 'Bank.A.Main');
+    expect(rows[2][5], 'Bank B.Main');
+
+    // Both transfers have the same timestamp, even when CSV rows are reordered.
+    final mapping = CsvImportTemplates.generic.mappingFor(rows.first);
+    final parsed = CsvTransactionParser(mapping)
+        .parse([rows[1], rows[3], rows[4], rows[2]]);
+
+    expect(parsed.unpairedTransfers, 0);
+    expect(parsed.transactions, hasLength(2));
+    final first = parsed.transactions.first;
+    expect(first.type, TransactionType.transfer);
+    expect(first.accountName, 'Bank.A.Main');
+    expect(first.accountGroupName, 'Bank.A');
+    expect(first.accountCurrency, 'EUR');
+    expect(first.receivingAccountName, 'Bank B.Main');
+    expect(first.receivingAccountGroupName, 'Bank B');
+    expect(first.receivingAccountCurrency, 'USD');
+    expect(first.valueInDestiny, 110);
   });
 }

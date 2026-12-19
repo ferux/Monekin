@@ -13,6 +13,7 @@
     "see-more-count": "Továbbiak megtekintése ({{n}})",
     "see-all": "Az összes megtekintése",
     "see-all-count": "Az összes megtekintése ({{n}})",
+    "show-less": "Kevesebb megjelenítése",
     "select-all": "Összes kijelölése",
     "deselect-all": "Összes kijelölésének megszüntetése",
     "select": "Kiválasztás",
@@ -760,7 +761,7 @@
     "currency-manager.descr": "Konfigurálja a pénznemet és annak árfolyamait másokkal együtt",
     "preferred-currency": "Kedvelt/alap pénznem",
     "update-rates": "Árfolyamok frissítése",
-    "update-rates-loading": "Árfolyamok lekérése a Frankfurtertől…",
+    "update-rates-loading": "Árfolyamok lekérése…",
     "update-rates-success": {
       "one": "A mai árfolyam frissítve 1 pénznemhez",
       "other": "A mai árfolyamok frissítve {{n}} pénznemhez"

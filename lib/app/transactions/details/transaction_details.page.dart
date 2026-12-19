@@ -491,7 +491,7 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                                             ? 0.5
                                             : 0,
                                       ),
-                                  data: transaction.account.name,
+                                  data: transaction.account.label(),
                                 ),
                                 label: transaction.isTransfer
                                     ? t.transfer.form.from
@@ -517,13 +517,34 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                                 LabelValueInfoItem(
                                   value: buildInfoTileWithIconAndColor(
                                     icon: transaction.receivingAccount!.icon,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                    data: transaction.receivingAccount!.name,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                    data: transaction.receivingAccount!.label(),
                                   ),
                                   label: t.transfer.form.to,
                                 ),
+                              if (transaction.purchaseReceipt
+                                  case final receipt?) ...[
+                                LabelValueInfoItem(
+                                  value: CurrencyDisplayer(
+                                    amountToConvert: receipt.amount,
+                                    currency: receipt.currency.copyWith(
+                                      symbol: receipt.currency.code,
+                                    ),
+                                  ),
+                                  label: t.ferux_fx.purchase_amount,
+                                ),
+                                LabelValueInfoItem(
+                                  value: CurrencyDisplayer(
+                                    amountToConvert: transaction.value.abs(),
+                                    currency: transaction.account.currency,
+                                  ),
+                                  label: receipt.estimatedCharge
+                                      ? t.ferux_fx.estimated_charge
+                                      : t.ferux_fx.account_charge,
+                                ),
+                              ],
                               if (transaction.securityID != null) ...[
                                 LabelValueInfoItem(
                                   value: buildTradeOperationTile(
@@ -608,7 +629,8 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                           stream: CurrencyService.instance
                               .ensureAndGetPreferredCurrency(),
                           builder: (context, snapshot) {
-                            if (!snapshot.hasData ||
+                            if (transaction.purchaseReceipt != null ||
+                                !snapshot.hasData ||
                                 snapshot.data!.code ==
                                     transaction.account.currencyId) {
                               return Container();

@@ -1,6 +1,6 @@
 import 'package:collection/collection.dart';
-import 'package:drift/drift.dart' as drift;
 import 'package:material_ui/material_ui.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/app/categories/selectors/draggableScrollableKeyboardAware.mixin.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
@@ -49,6 +49,14 @@ class AccountSelectorModal extends StatefulWidget {
 class _AccountSelectorModalState extends State<AccountSelectorModal>
     with DraggableScrollableKeyboardAware {
   late List<Account> selectedAccounts;
+  late final _accounts = AccountService.instance.getAccounts(
+    predicate: (acc, curr) => buildDriftExpr([
+      if (widget.filterSavingAccounts) acc.isSaving.equals(false),
+      if (!widget.includeArchivedAccounts) acc.closingDate.isNull(),
+      if (widget.trackingMode != null)
+        acc.trackingMode.equalsValue(widget.trackingMode!),
+    ]),
+  );
 
   String searchValue = '';
 
@@ -83,16 +91,12 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
                   );
                 },
           body: StreamBuilder(
-            stream: AccountService.instance.getAccounts(
-              predicate: (acc, curr) => buildDriftExpr([
-                acc.name.contains(searchValue),
-                if (widget.filterSavingAccounts) acc.isSaving.equals(false),
-                if (!widget.includeArchivedAccounts) acc.closingDate.isNull(),
-                if (widget.trackingMode != null)
-                  acc.trackingMode.equalsValue(widget.trackingMode!),
-              ]),
-            ),
+            stream: _accounts,
             builder: (context, snapshot) {
+              final accounts = snapshot.data
+                  ?.where((account) => account.matchesSearch(searchValue))
+                  .toList();
+
               return Column(
                 children: [
                   TextField(
@@ -113,8 +117,8 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
                     },
                   ),
                   if (widget.allowMultiSelection)
-                    buildSelectAllButton(snapshot),
-                  buildAccountList(snapshot, scrollController),
+                    buildSelectAllButton(accounts ?? const []),
+                  buildAccountList(accounts, scrollController),
                 ],
               );
             },
@@ -144,22 +148,15 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
     return sheet;
   }
 
-  Widget buildSelectAllButton(AsyncSnapshot<List<Account>> snapshot) {
-    final filteredSelectedAccounts = snapshot.data == null
-        ? <Account>[]
-        : selectedAccounts
-              .where(
-                (selAcc) => snapshot.data!.map((e) => e.id).contains(selAcc.id),
-              )
-              .toList();
+  Widget buildSelectAllButton(List<Account> accounts) {
+    final visibleIds = accounts.map((account) => account.id).toSet();
+    final selectedIds = selectedAccounts.map((account) => account.id).toSet();
+    final selectedCount = visibleIds.intersection(selectedIds).length;
 
     return CheckboxListTile(
-      value:
-          snapshot.data == null ||
-              snapshot.data!.isEmpty ||
-              filteredSelectedAccounts.isEmpty
+      value: selectedCount == 0
           ? false
-          : filteredSelectedAccounts.length == snapshot.data!.length
+          : selectedCount == accounts.length
           ? true
           : null,
       tristate: true,
@@ -167,17 +164,15 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
         t.ui_actions.select_all,
         style: const TextStyle(fontWeight: FontWeight.bold),
       ),
-      enabled: snapshot.hasData && snapshot.data!.isNotEmpty,
+      enabled: accounts.isNotEmpty,
       onChanged: (value) {
-        if (value == true && snapshot.data != null) {
+        if (value == true) {
           selectedAccounts.addAll(
-            snapshot.data!.whereNot(
-              (e) => selectedAccounts.map((selAcc) => selAcc.id).contains(e.id),
-            ),
+            accounts.whereNot((account) => selectedIds.contains(account.id)),
           );
         } else {
           selectedAccounts.removeWhere(
-            (selAcc) => snapshot.data!.map((e) => e.id).contains(selAcc.id),
+            (account) => visibleIds.contains(account.id),
           );
         }
 
@@ -187,14 +182,12 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
   }
 
   Widget buildAccountList(
-    AsyncSnapshot<List<Account>> snapshot,
+    List<Account>? allAccounts,
     ScrollController scrollController,
   ) {
-    if (!snapshot.hasData) {
+    if (allAccounts == null) {
       return const LinearProgressIndicator();
     }
-
-    final allAccounts = snapshot.data!;
 
     if (allAccounts.isEmpty) {
       return Padding(
@@ -216,11 +209,15 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
             },
             itemBuilder: (context, index) {
               final account = allAccounts[index];
+              final title = Text(
+                account.label(),
+                style: accountNameStyle(context, account),
+              );
 
               if (!widget.allowMultiSelection) {
                 return RadioListTile(
                   value: account.id,
-                  title: Text(account.name),
+                  title: title,
                   secondary: account.displayIcon(context),
                   groupValue: selectedAccounts.firstOrNull?.id,
                   onChanged: (value) {
@@ -234,7 +231,7 @@ class _AccountSelectorModalState extends State<AccountSelectorModal>
               } else {
                 return CheckboxListTile(
                   value: selectedAccounts.map((e) => e.id).contains(account.id),
-                  title: Text(account.name),
+                  title: title,
                   secondary: account.displayIcon(context),
                   onChanged: (value) {
                     if (value == true) {

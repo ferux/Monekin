@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/currencies/currency_manager.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
 import 'package:monekin/core/services/exchange-rate/exchange_rate_sync.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
@@ -181,7 +181,7 @@ void main() {
       expect(
         content.message,
         added > 0
-            ? '${t.currencies.update_rates_manual_kept}\n$frankfurterCredit'
+            ? '${t.currencies.update_rates_manual_kept}\n$currencyApiCredit'
             : null,
       );
       await dismissSnackbar(tester);

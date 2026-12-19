@@ -75,6 +75,8 @@ class PageSwitcherState extends State<PageSwitcher> {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = AppUtils.isDesktop;
+    final isMobileLayout = AppUtils.isMobileLayout(context);
     final menuItems = getDestinations(context);
     selectedDestination ??= menuItems.first.id;
 
@@ -100,9 +102,10 @@ class PageSwitcherState extends State<PageSwitcher> {
           isInTabs: true,
           child: FadeIndexedStack(
             index: selectedIndex,
-            duration: !AppUtils.isDesktop
-                ? Duration.zero
-                : const Duration(milliseconds: 300),
+            duration: isDesktop
+                ? const Duration(milliseconds: 300)
+                : const Duration(milliseconds: 240),
+            slideDistance: isMobileLayout && !isDesktop ? 20 : 0,
             children: allDestinations.map((e) => e.destination).toList(),
           ),
         ),
@@ -111,7 +114,7 @@ class PageSwitcherState extends State<PageSwitcher> {
           // transaction") or in the app bar ("Create budget"), so the floating
           // buttons are mobile-only.
           condition:
-              AppUtils.isMobileLayout(context) &&
+              isMobileLayout &&
               (selectedDestination == AppMenuDestinationsID.budgets ||
                   selectedDestination == AppMenuDestinationsID.transactions ||
                   selectedDestination == AppMenuDestinationsID.dashboard),
@@ -129,7 +132,7 @@ class PageSwitcherState extends State<PageSwitcher> {
             },
           ),
         ),
-        bottomNavigationBar: AppUtils.isMobileLayout(context)
+        bottomNavigationBar: isMobileLayout
             ? AppBottomBar(selectedDestination: selectedDestination!)
             : null,
       ),

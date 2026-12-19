@@ -129,11 +129,11 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
         ).isLargerOrEqualTo(BreakpointID.lg);
 
         return PageFramework(
-          title: account.name,
+          title: account.label(),
           subtitle: Text(
             [
               if (account.groupName != null) account.groupName!,
-              account.type.title(context),
+              account.formType.title(context),
               account.currency.code,
             ].join(' · '),
           ),
@@ -921,8 +921,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                 ),
               LabelValueInfoListItem(
                 label: t.account.types.title,
-                value: Text(account.type.title(context)),
-                trailing: Icon(account.type.icon, size: 22),
+                value: Text(account.formType.title(context)),
+                trailing: Icon(account.formType.icon, size: 22),
               ),
               LabelValueInfoListItem(
                 label: t.currencies.currency,

@@ -19,7 +19,7 @@ import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/currency_selector_modal.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/services/exchange-rate/exchange_rate_sync.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 import 'package:skeletonizer/skeletonizer.dart' hide Skeleton;
 import 'package:sqlite3/sqlite3.dart' show SqliteException;
@@ -67,7 +67,7 @@ void showRateSyncResultSnackbar(BuildContext context, RateSyncResult result) {
       SnackbarParams(
         summary,
         message: result.addedRates > 0
-            ? '${t.currencies.update_rates_manual_kept}\n$frankfurterCredit'
+            ? '${t.currencies.update_rates_manual_kept}\n$currencyApiCredit'
             : null,
         showAtTop: false,
       ),

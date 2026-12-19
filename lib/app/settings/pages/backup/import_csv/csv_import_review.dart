@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_tile.dart';
 import 'package:monekin/core/database/backup/csv_import_service.dart';
+import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/styles/borders.dart';
 import 'package:monekin/core/presentation/widgets/inline_info_card.dart';
@@ -10,29 +11,24 @@ import 'package:monekin/i18n/generated/translations.g.dart';
 
 /// Last step of the CSV import: tells the user what is going to happen
 /// before anything is written in the database.
-class CsvImportReview extends StatefulWidget {
+class CsvImportReview extends StatelessWidget {
   const CsvImportReview({
     super.key,
     required this.result,
-    required this.defaults,
+    required this.preview,
+    required this.accountMappings,
+    required this.onMapAccount,
   });
 
   final CsvParseResult result;
-  final CsvImportDefaults defaults;
-
-  @override
-  State<CsvImportReview> createState() => _CsvImportReviewState();
-}
-
-class _CsvImportReviewState extends State<CsvImportReview> {
-  /// Only the first transactions are built, however big the file is
-  late final Future<CsvImportPreview> _preview = CsvImportService.instance
-      .getPreview(widget.result.transactions, widget.defaults);
+  final Future<CsvImportPreview> preview;
+  final Map<CsvAccountReference, String> accountMappings;
+  final void Function(CsvAccountReference, String) onMapAccount;
 
   @override
   Widget build(BuildContext context) {
-    final t = Translations.of(context).backup.import.manual_import;
-    final result = widget.result;
+    final translations = Translations.of(context);
+    final t = translations.backup.import.manual_import;
 
     if (result.transactions.isEmpty) {
       return NoResults(
@@ -80,9 +76,16 @@ class _CsvImportReviewState extends State<CsvImportReview> {
           const SizedBox(height: 8),
         ],
         FutureBuilder(
-          future: _preview,
+          future: preview,
           builder: (context, snapshot) {
             final preview = snapshot.data;
+
+            if (snapshot.hasError) {
+              return InlineInfoCard(
+                text: translations.ferux_accounts.csv_preview_error,
+                mode: InlineInfoCardMode.warn,
+              );
+            }
 
             if (preview == null) {
               return const Padding(
@@ -94,6 +97,48 @@ class _CsvImportReviewState extends State<CsvImportReview> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                for (final choice in preview.accountChoices.entries) ...[
+                  if (choice.value.isEmpty)
+                    InlineInfoCard(
+                      text: translations.ferux_accounts.csv_name_conflict(
+                        name: choice.key.name,
+                      ),
+                      mode: InlineInfoCardMode.warn,
+                    )
+                  else
+                    DropdownButtonFormField<String>(
+                      key: ValueKey((choice.key, accountMappings[choice.key])),
+                      initialValue:
+                          choice.value.any(
+                            (account) =>
+                                account.id == accountMappings[choice.key],
+                          )
+                          ? accountMappings[choice.key]
+                          : null,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: translations.ferux_accounts.csv_map_account(
+                          name: choice.key.name,
+                        ),
+                      ),
+                      items: [
+                        for (final account in choice.value)
+                          DropdownMenuItem(
+                            value: account.id,
+                            child: Text(
+                              account.groupName?.isNotEmpty == true
+                                  ? '${account.groupName} · ${account.shortName} (${account.name})'
+                                  : account.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (id) {
+                        if (id != null) onMapAccount(choice.key, id);
+                      },
+                    ),
+                  const SizedBox(height: 8),
+                ],
                 if (preview.newAccountNames.isNotEmpty) ...[
                   InlineInfoCard(
                     text: t.accounts_to_create(

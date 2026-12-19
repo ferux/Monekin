@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
+import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/presentation/animations/animated_expanded.dart';
+import 'package:monekin/core/presentation/widgets/currency_selector_modal.dart';
 import 'package:monekin/core/presentation/widgets/inline_info_card.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/utils/text_field_utils.dart';
@@ -30,12 +32,99 @@ class TransactionFormAmountBlock extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (c.showsPurchaseReceipt)
+                Center(
+                  child: Text(
+                    c.isPurchaseChargeEstimated
+                        ? Translations.of(context).ferux_fx.estimated_charge
+                        : Translations.of(context).ferux_fx.account_charge,
+                  ),
+                ),
               _amountInputRow(context, c),
-              _preferredCurrencyHint(context, c),
+              if (!c.showsPurchaseReceipt) _preferredCurrencyHint(context, c),
               insufficientBalanceWarning(context),
+              if (c.transactionType == TransactionType.expense)
+                _purchaseReceiptFields(context, c),
             ],
           );
         },
+      ),
+    );
+  }
+
+  static Widget _purchaseReceiptFields(
+    BuildContext context,
+    TransactionFormController c,
+  ) {
+    final t = Translations.of(context).ferux_fx;
+    final currency = c.purchaseCurrency;
+
+    void chooseCurrency() {
+      showCurrencySelectorModal(
+        context,
+        CurrencySelectorModal(
+          preselectedCurrency: currency,
+          excludedCurrencyCode: c.fromAccount?.currencyId,
+          onCurrencySelected: c.setPurchaseCurrency,
+        ),
+      );
+    }
+
+    if (currency == null) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: c.fromAccount == null ? null : chooseCurrency,
+          icon: const Icon(Icons.add),
+          label: Text(t.add_purchase_currency),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: c.purchaseAmountController,
+            decoration: InputDecoration(
+              labelText: t.purchase_amount,
+              suffixIcon: TextButton(
+                onPressed: chooseCurrency,
+                child: Text(currency.code),
+              ),
+            ),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: decimalDigitFormatter(currency.decimalPlaces),
+            onChanged: c.onPurchaseAmountChanged,
+          ),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              if (c.isPurchaseChargeEstimated)
+                TextButton(
+                  onPressed: c.confirmEstimatedCharge,
+                  child: Text(t.confirm_charge),
+                )
+              else
+                TextButton(
+                  onPressed:
+                      c.purchaseAmount == null ||
+                          c.fromAccount == null ||
+                          c.isEstimatingPurchaseCharge
+                      ? null
+                      : () => c.estimatePurchaseCharge(context),
+                  child: Text(t.estimate_charge),
+                ),
+              IconButton(
+                onPressed: () => c.setPurchaseCurrency(null),
+                tooltip: t.remove_purchase_currency,
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -178,7 +267,9 @@ class TransactionFormAmountBlock extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8.0),
                 child: Semantics(
-                  label: Translations.of(context).transaction.form.value,
+                  label: c.showsPurchaseReceipt
+                      ? Translations.of(context).ferux_fx.account_charge
+                      : Translations.of(context).transaction.form.value,
                   textField: true,
                   child: TextField(
                     controller: ctrl,
@@ -191,7 +282,7 @@ class TransactionFormAmountBlock extends StatelessWidget {
                     ),
                     inputFormatters: decimalDigitFormatter(
                       decimals,
-                      allowNegative: true,
+                      allowNegative: !c.showsPurchaseReceipt,
                     ),
                     style: Theme.of(context).textTheme.headlineLarge?.copyWith(
                       fontWeight: FontWeight.bold,

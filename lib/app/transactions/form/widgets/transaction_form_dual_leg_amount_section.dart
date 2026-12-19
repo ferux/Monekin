@@ -240,7 +240,7 @@ class _DualLegCard extends StatelessWidget {
                             style: theme.textTheme.labelMedium,
                           ),
                           Text(
-                            account?.name ?? t.general.unspecified,
+                            account?.label() ?? t.general.unspecified,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium?.copyWith(

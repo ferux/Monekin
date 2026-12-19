@@ -13,6 +13,7 @@
     "see-more-count": "查看更多 ({{n}})",
     "see-all": "查看全部",
     "see-all-count": "查看全部 ({{n}})",
+    "show-less": "收合",
     "select-all": "全選",
     "deselect-all": "取消全選",
     "select": "選擇",
@@ -784,7 +785,7 @@
     "currency-manager.descr": "配置您的貨幣及其與其他貨幣的匯率",
     "preferred-currency": "首選/基礎貨幣",
     "update-rates": "更新匯率",
-    "update-rates-loading": "正在從 Frankfurter 取得匯率…",
+    "update-rates-loading": "正在取得匯率…",
     "update-rates-success": {
       "one": "已更新 1 種貨幣的今日匯率",
       "other": "已更新 {{n}} 種貨幣的今日匯率"

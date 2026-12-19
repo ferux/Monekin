@@ -1,7 +1,6 @@
 import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
-import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -13,7 +12,7 @@ enum DashboardBalanceScope {
   /// subtract).
   netWorth,
 
-  /// Money accounts only, leaving out investments: what you can spend.
+  /// Money accounts selected for the available balance.
   available;
 
   String title(BuildContext context) {
@@ -38,11 +37,7 @@ enum DashboardBalanceScope {
       DashboardBalanceScope.netWorth => service.getAccountsMoney(date: date),
       DashboardBalanceScope.available =>
         service
-            .getAccounts(
-              predicate: (acc, curr) =>
-                  acc.type.isInValues([AccountType.money]),
-            )
-            .map((accounts) => accounts.map((a) => a.id).toList())
+            .watchAvailableAccountIds()
             .distinct(const ListEquality<String>().equals)
             .switchMap(
               (ids) => service.getAccountsMoney(accountIds: ids, date: date),

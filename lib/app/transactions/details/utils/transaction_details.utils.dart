@@ -5,7 +5,6 @@ import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
-import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
@@ -161,11 +160,19 @@ Future<void> _payTransaction(
 
   final transactionService = TransactionService.instance;
 
-  final transactionResult = transaction.recurrentInfo.isRecurrent
-      ? await transactionService.insertTransaction(transactionToPost)
-      : await transactionService.updateTransaction(transactionToPost);
-
-  if (transactionResult <= 0) return;
+  if (transaction.recurrentInfo.isRecurrent) {
+    await transactionService.saveTransactionWithDetails(
+      transactionToPost,
+      isEdit: false,
+      tagIds: transaction.tags.map((tag) => tag.id).toList(),
+      purchaseReceipt: transaction.purchaseReceipt,
+    );
+  } else {
+    final transactionResult = await transactionService.updateTransaction(
+      transactionToPost,
+    );
+    if (transactionResult <= 0) return;
+  }
 
   if (security != null &&
       transaction.account.trackingMode == AccountTrackingMode.transactions) {
@@ -193,12 +200,6 @@ Future<void> _payTransaction(
 
       return;
     }
-
-    // Add new transaction tags
-    await TagService.instance.linkTagsToTransaction(
-      transactionId: transactionToPost.id,
-      tagIds: transaction.tags.map((t) => t.id).toList(),
-    );
 
     // Change the next payment date and the remaining iterations (if required)
     final nextPaymentResult = await transactionService

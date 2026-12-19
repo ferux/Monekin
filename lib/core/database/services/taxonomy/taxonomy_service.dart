@@ -28,12 +28,14 @@ typedef SecurityClassification = ({
 class TaxonomyService {
   final AppDB db;
 
-  TaxonomyService._(this.db);
-  static final TaxonomyService instance = TaxonomyService._(AppDB.instance);
+  TaxonomyService.forDatabase(this.db);
+  static final TaxonomyService instance = TaxonomyService.forDatabase(
+    AppDB.instance,
+  );
 
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
-  TaxonomyService.forTesting(this.db);
+  TaxonomyService.forTesting(AppDB db) : this.forDatabase(db);
 
   // ---------------------------------------------------------------------------
   // Reads

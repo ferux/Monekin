@@ -14,7 +14,11 @@ class ParsedCsvTransaction {
     required this.date,
     required this.amount,
     this.accountName,
+    this.accountGroupName,
+    this.accountCurrency,
     this.receivingAccountName,
+    this.receivingAccountGroupName,
+    this.receivingAccountCurrency,
     this.valueInDestiny,
     this.categoryName,
     this.tags = const [],
@@ -30,8 +34,14 @@ class ParsedCsvTransaction {
 
   final String? accountName;
 
+  /// Null when the file has no group information, empty for an ungrouped account.
+  final String? accountGroupName;
+  final String? accountCurrency;
+
   /// Only for transfers
   final String? receivingAccountName;
+  final String? receivingAccountGroupName;
+  final String? receivingAccountCurrency;
 
   /// Only for transfers whose file tells the amount received (that can differ
   /// from [amount] if the accounts have different currencies)
@@ -43,22 +53,35 @@ class ParsedCsvTransaction {
   final String? title;
 
   /// This transaction as a transfer to [to]. Transfers have no category.
-  ParsedCsvTransaction asTransfer(String? to, {double? valueInDestiny}) =>
-      ParsedCsvTransaction(
-        type: TransactionType.transfer,
-        date: date,
-        amount: amount,
-        accountName: accountName,
-        receivingAccountName: to,
-        valueInDestiny: valueInDestiny,
-        tags: tags,
-        notes: notes,
-        title: title,
-      );
+  ParsedCsvTransaction asTransfer(
+    String? to, {
+    String? toGroupName,
+    String? toCurrency,
+    double? valueInDestiny,
+  }) => ParsedCsvTransaction(
+    type: TransactionType.transfer,
+    date: date,
+    amount: amount,
+    accountName: accountName,
+    accountGroupName: accountGroupName,
+    accountCurrency: accountCurrency,
+    receivingAccountName: to,
+    receivingAccountGroupName: toGroupName,
+    receivingAccountCurrency: toCurrency,
+    valueInDestiny: valueInDestiny,
+    tags: tags,
+    notes: notes,
+    title: title,
+  );
 }
 
 /// A parsed row, and whether it is one of the two rows of a transfer
-typedef _Row = ({int index, ParsedCsvTransaction tx, bool isLeg});
+typedef _Row = ({
+  int index,
+  ParsedCsvTransaction tx,
+  bool isLeg,
+  String? transferId,
+});
 
 enum CsvRowIssue { invalidAmount, invalidDate, unknownType }
 
@@ -161,8 +184,10 @@ class CsvTransactionParser {
     );
   }
 
-  String _cell(List<String> row, int? column) =>
-      column == null || column >= row.length ? '' : row[column].trim();
+  String _rawCell(List<String> row, int? column) =>
+      column == null || column >= row.length ? '' : row[column];
+
+  String _cell(List<String> row, int? column) => _rawCell(row, column).trim();
 
   bool _matches(String value, List<String> options) =>
       options.any((o) => o.trim().toLowerCase() == value.toLowerCase());
@@ -237,7 +262,15 @@ class CsvTransactionParser {
       type: signedAmount < 0 ? TransactionType.expense : TransactionType.income,
       date: date,
       amount: signedAmount.abs(),
-      accountName: _nullIfEmpty(_cell(row, m.accountColumn)),
+      accountName: _nullIfEmpty(
+        m.accountGroupColumn == null
+            ? _cell(row, m.accountColumn)
+            : _rawCell(row, m.accountColumn),
+      ),
+      accountGroupName: m.accountGroupColumn == null
+          ? null
+          : _rawCell(row, m.accountGroupColumn),
+      accountCurrency: _nullIfEmpty(_cell(row, m.accountCurrencyColumn)),
       categoryName: _nullIfEmpty(_cell(row, m.categoryColumn)),
       tags: tags,
       notes: _nullIfEmpty(_cell(row, m.notesColumn)),
@@ -249,6 +282,7 @@ class CsvTransactionParser {
         index: index,
         tx: isTransferRow ? tx.asTransfer(destination) : tx,
         isLeg: isTransfer && !isTransferRow,
+        transferId: _nullIfEmpty(_cell(row, m.transactionIdColumn)),
       ),
       issue: null,
     );
@@ -311,33 +345,37 @@ class CsvTransactionParser {
       int bucket(DateTime d) =>
           d.millisecondsSinceEpoch ~/ _legsTimeTolerance.inMilliseconds;
 
-      final incoming = <int, List<_Row>>{};
+      final incoming = <Object, List<_Row>>{};
+
       for (final leg in legs.where(
         (l) => l.tx.type == TransactionType.income,
       )) {
-        incoming.putIfAbsent(bucket(leg.tx.date), () => []).add(leg);
+        final key = leg.transferId ?? bucket(leg.tx.date);
+        incoming.putIfAbsent(key, () => []).add(leg);
       }
 
       for (final out in legs.where(
         (l) => l.tx.type == TransactionType.expense && l.tx.accountName != null,
       )) {
         final b = bucket(out.tx.date);
+        final nearby = out.transferId != null
+            ? incoming[out.transferId] ?? const <_Row>[]
+            : [
+                for (final i in [b - 1, b, b + 1]) ...?incoming[i],
+              ];
 
         // Exports often write both legs a few seconds apart
-        final candidates =
-            [
-                  for (final i in [b - 1, b, b + 1]) ...?incoming[i],
-                ]
-                .where(
-                  (c) =>
-                      c.tx.accountName != null &&
-                      c.tx.accountName != out.tx.accountName &&
-                      c.tx.date.difference(out.tx.date).abs() <=
-                          _legsTimeTolerance,
-                )
-                .sortedBy<num>(
-                  (c) => c.tx.date.difference(out.tx.date).abs().inMilliseconds,
-                );
+        final candidates = nearby
+            .where(
+              (c) =>
+                  c.tx.accountName != null &&
+                  (c.tx.accountName != out.tx.accountName ||
+                      c.tx.accountGroupName != out.tx.accountGroupName) &&
+                  c.tx.date.difference(out.tx.date).abs() <= _legsTimeTolerance,
+            )
+            .sortedBy<num>(
+              (c) => c.tx.date.difference(out.tx.date).abs().inMilliseconds,
+            );
 
         // Both legs of a transfer usually share the note, and the amount
         final match =
@@ -349,10 +387,13 @@ class CsvTransactionParser {
 
         if (match == null) continue;
 
-        incoming[bucket(match.tx.date)]!.remove(match);
+        final key = match.transferId ?? bucket(match.tx.date);
+        incoming[key]!.remove(match);
 
         paired[out.index] = out.tx.asTransfer(
           match.tx.accountName,
+          toGroupName: match.tx.accountGroupName,
+          toCurrency: match.tx.accountCurrency,
           valueInDestiny: match.tx.amount == out.tx.amount
               ? null
               : match.tx.amount,

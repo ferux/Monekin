@@ -1,0 +1,55 @@
+import 'package:monekin/core/database/app_db.dart';
+
+Future<void> deleteOrphanedFeruxData(AppDB db) async {
+  await db.customUpdate(
+    '''
+    DELETE FROM ferux_accounts
+    WHERE NOT EXISTS (
+      SELECT 1 FROM accounts WHERE accounts.id = ferux_accounts.account_id
+    )
+  ''',
+    updates: {db.accounts},
+  );
+
+  await db.customUpdate(
+    '''
+    DELETE FROM ferux_transactions
+    WHERE NOT EXISTS (
+      SELECT 1 FROM transactions
+      WHERE transactions.id = ferux_transactions.transaction_id
+    )
+  ''',
+    updates: {db.transactions},
+  );
+
+  await db.customUpdate(
+    '''
+    DELETE FROM ferux_vacations
+    WHERE NOT EXISTS (
+      SELECT 1 FROM tags WHERE tags.id = ferux_vacations.tag_id
+    )
+    ''',
+    updates: {db.tags},
+  );
+
+  await db.customUpdate(
+    '''
+    DELETE FROM ferux_settings
+    WHERE key IN ('vacationTagId', 'rememberedVacationTagId')
+      AND NOT EXISTS (
+        SELECT 1 FROM tags WHERE tags.id = ferux_settings.value
+      )
+  ''',
+    updates: {db.tags},
+  );
+}
+
+Future<void> clearFeruxData(AppDB db) async {
+  await db.customUpdate('DELETE FROM ferux_accounts', updates: {db.accounts});
+  await db.customUpdate(
+    'DELETE FROM ferux_transactions',
+    updates: {db.transactions},
+  );
+  await db.customUpdate('DELETE FROM ferux_vacations', updates: {db.tags});
+  await db.customUpdate('DELETE FROM ferux_settings', updates: {db.tags});
+}

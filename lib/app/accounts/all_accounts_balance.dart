@@ -5,6 +5,7 @@ import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/account_form.dart';
 import 'package:monekin/app/accounts/widgets/account_group.dart';
+import 'package:monekin/app/accounts/widgets/account_name_style.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -311,19 +312,23 @@ class _AccountBalanceTile extends StatelessWidget {
   const _AccountBalanceTile({
     required this.accountWithMoney,
     required this.totalMoney,
+    this.showGroup = true,
   });
 
   final AccountWithMoney accountWithMoney;
   final double totalMoney;
+  final bool showGroup;
 
   @override
   Widget build(BuildContext context) {
+    final account = accountWithMoney.account;
+
     return ListTile(
       titleAlignment: ListTileTitleAlignment.bottom,
       minTileHeight: 56,
-      leading: accountWithMoney.account.displayIcon(context),
+      leading: account.displayIcon(context),
       onTap: () => RouteUtils.showResponsiveForm(
-        AccountFormPage(account: accountWithMoney.account),
+        AccountFormPage(account: account),
       ),
       title: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -333,7 +338,8 @@ class _AccountBalanceTile extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  accountWithMoney.account.name,
+                  account.label(showGroup: showGroup),
+                  style: accountNameStyle(context, account),
                   softWrap: false,
                   overflow: TextOverflow.fade,
                 ),
@@ -439,6 +445,7 @@ class _GroupBalanceTileState extends State<_GroupBalanceTile> {
                   _AccountBalanceTile(
                     accountWithMoney: item,
                     totalMoney: widget.totalMoney,
+                    showGroup: false,
                   ),
               ],
             ),

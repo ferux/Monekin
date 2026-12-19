@@ -1061,7 +1061,7 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
 
     if (e.account != null) {
       leading = e.account!.displayIcon(context);
-      title = e.account!.name;
+      title = e.account!.label();
       subtitle = e.account!.type.title(context);
     } else {
       final s = e.security!;

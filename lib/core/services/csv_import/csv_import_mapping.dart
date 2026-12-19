@@ -34,6 +34,9 @@ class CsvImportMapping {
     this.transferValues = const [],
     this.transferPattern = '',
     this.accountColumn,
+    this.accountGroupColumn,
+    this.accountCurrencyColumn,
+    this.transactionIdColumn,
     this.destinationAccountColumn,
     this.categoryColumn,
     this.tagsColumn,
@@ -72,6 +75,11 @@ class CsvImportMapping {
   final String transferPattern;
 
   final int? accountColumn;
+
+  /// Optional account group and transfer identifier in Monekin exports.
+  final int? accountGroupColumn;
+  final int? accountCurrencyColumn;
+  final int? transactionIdColumn;
 
   /// For files that already describe a transfer in a single row. When null,
   /// transfers are rebuilt by pairing their outgoing and incoming rows.

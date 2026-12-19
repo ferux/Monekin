@@ -16,7 +16,7 @@ import 'package:monekin/core/presentation/widgets/form_fields/date_form_field.da
 import 'package:monekin/core/presentation/widgets/inline_info_card.dart';
 import 'package:monekin/core/presentation/widgets/modal_container.dart';
 import 'package:monekin/core/routes/route_utils.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 import 'package:monekin/core/utils/date_utils.dart';
 import 'package:monekin/core/utils/text_field_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
@@ -66,13 +66,13 @@ class _ExchangeRateFormDialogState extends State<ExchangeRateFormDialog> {
 
   bool get isEditMode => widget.exchangeRateToEdit != null;
 
-  final _frankfurter = FrankfurterClient();
+  final _rates = CurrencyApiClient();
 
   bool get _hasStagedRate =>
       _currency?.code == widget.currency?.code &&
       widget.existingRateDates.any((day) => DateUtils.isSameDay(day, date));
 
-  /// Frankfurter rate for the chosen currency and date, if there is one.
+  /// Suggested rate for the chosen currency and date, if available.
   double? _fetchedRate;
   bool _loadingRate = false;
   int _rateRequestId = 0;
@@ -84,9 +84,7 @@ class _ExchangeRateFormDialogState extends State<ExchangeRateFormDialog> {
       _fetchedRate != null &&
       double.tryParse(rateController.text) == _fetchedRate;
 
-  /// Looks up the Frankfurter rate for the current currency/date and autofills
-  /// the field if it is empty. Dates that already have a rate are not
-  /// autofilled.
+  /// Autofill only when neither a saved quote nor a manual entry exists.
   Future<void> _loadRate() async {
     final currency = _currency;
     final preferred = userPreferredCurrency;
@@ -116,12 +114,9 @@ class _ExchangeRateFormDialogState extends State<ExchangeRateFormDialog> {
               .first !=
           null;
 
-      if (!alreadyExists) {
-        rate = (await _frankfurter.latest(
-          from: currency.code,
-          to: preferred.code,
-          date: date,
-        )).rate;
+      if (!alreadyExists && mounted && requestId == _rateRequestId) {
+        final table = await _rates.fetch(date);
+        rate = table?.rate(from: currency.code, to: preferred.code);
       }
     } catch (_) {
       // Offline or no rate available: the field is simply left to the user
@@ -168,7 +163,7 @@ class _ExchangeRateFormDialogState extends State<ExchangeRateFormDialog> {
   @override
   void dispose() {
     _rateRequestId++;
-    _frankfurter.close();
+    _rates.close();
     rateController.dispose();
     super.dispose();
   }

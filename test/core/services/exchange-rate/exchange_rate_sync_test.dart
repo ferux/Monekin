@@ -9,7 +9,7 @@ import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/services/exchange-rate/exchange_rate_sync.dart';
-import 'package:monekin/core/services/exchange-rate/frankfurter_client.dart';
+import 'package:monekin/core/services/exchange-rate/currency_api_client.dart';
 
 void main() {
   late AppDB db;
@@ -35,14 +35,16 @@ void main() {
   ) {
     return syncExchangeRates(
       preferredCurrency: 'EUR',
-      client: FrankfurterClient(client: MockClient(handle)),
+      client: CurrencyApiClient(client: MockClient(handle)),
       exchangeRates: service,
       now: today,
     );
   }
 
-  http.Response quote() =>
-      http.Response('{"date":"2026-10-29","rate":1.2}', 200);
+  http.Response quote() => http.Response(
+    '{"date":"2026-10-29","usd":{"usd":1,"eur":1.2,"gbp":0.8}}',
+    200,
+  );
 
   setUp(() async {
     db = AppDB.forTesting(NativeDatabase.memory());
@@ -77,12 +79,78 @@ void main() {
       ..addAll(previousSettings);
   });
 
+  test(
+    'receipt conversion uses the latest quote at the purchase date',
+    () async {
+      await save('usd-today', 'USD', today, 1.4);
+      final yesterday = today.subtract(const Duration(days: 1));
+
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+          date: yesterday,
+        ),
+        1.1,
+      );
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'EUR',
+          toCurrency: 'USD',
+          date: today,
+        ),
+        closeTo(1 / 1.4, 1e-10),
+      );
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: yesterday,
+        ),
+        closeTo(1.1 / 0.8, 1e-10),
+      );
+    },
+  );
+
+  test(
+    'receipt conversion requires valid quotes for both foreign currencies',
+    () async {
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: today.subtract(const Duration(days: 2)),
+        ),
+        isNull,
+      );
+
+      await save('gbp-today', 'GBP', today, 0);
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'GBP',
+          date: today,
+        ),
+        isNull,
+      );
+
+      await db.delete(db.userSettings).go();
+      expect(
+        await service.findExchangeRate(
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+          date: today,
+        ),
+        isNull,
+      );
+    },
+  );
+
   test('pending old-base quotes cannot repopulate cleared rates', () async {
     final started = Completer<void>();
     final response = Completer<http.Response>();
-    var requests = 0;
     final pending = sync((_) {
-      if (++requests == 2) started.complete();
+      started.complete();
       return response.future;
     });
     await started.future;
@@ -185,14 +253,28 @@ void main() {
     expect(await db.select(db.currencies).get(), currenciesBefore);
   });
 
-  test('adds today\'s rate for every currency', () async {
-    final result = await sync((_) async => quote());
+  test(
+    'one snapshot fills all tracked currencies and a repeat needs no network',
+    () async {
+      var requests = 0;
+      Future<http.Response> respond(http.Request request) async {
+        requests++;
+        return quote();
+      }
 
-    expect(result.addedRates, 2);
-    expect(result.unavailableCurrencies, isEmpty);
-    expect(result.connectionFailed, isFalse);
-    expect(await service.getExchangeRateItem('USD', today).first, isNotNull);
-  });
+      final result = await sync(respond);
+
+      expect(result.addedRates, 2);
+      expect(result.unavailableCurrencies, isEmpty);
+      expect(result.connectionFailed, isFalse);
+      final usd = await service.getExchangeRateItem('USD', today).first;
+      final gbp = await service.getExchangeRateItem('GBP', today).first;
+      expect(usd!.exchangeRate, 1.2);
+      expect(gbp!.exchangeRate, closeTo(1.5, 1e-10));
+      expect((await sync(respond)).addedRates, 0);
+      expect(requests, 1);
+    },
+  );
 
   test('never overwrites a rate saved for today', () async {
     await save('manual', 'USD', today, 9.9);
@@ -202,6 +284,25 @@ void main() {
     expect(result.addedRates, 1);
     final usd = await service.getExchangeRateItem('USD', today).first;
     expect(usd!.exchangeRate, 9.9);
+  });
+
+  test('a manual edit during download takes priority', () async {
+    final result = await sync((_) async {
+      await save('manual', 'USD', today, 7.5);
+      return quote();
+    });
+
+    expect(result.addedRates, 1);
+    final usd = await service.getExchangeRateItem('USD', today).first;
+    expect(usd!.exchangeRate, 7.5);
+  });
+
+  test('an unpublished day does not fill history with another date', () async {
+    final result = await sync((_) async => http.Response('', 404));
+
+    expect(result.unavailableCurrencies, unorderedEquals(['GBP', 'USD']));
+    expect(result.connectionFailed, isFalse);
+    expect(await db.select(db.exchangeRates).get(), hasLength(2));
   });
 
   test('repeated sync skips current rates but still reports ANG', () async {
@@ -218,10 +319,7 @@ void main() {
           ),
         );
     await save('ang', 'ANG', today.subtract(const Duration(days: 1)), 0.02);
-    Future<http.Response> respond(http.Request request) async =>
-        request.url.path.contains('/ang/')
-        ? http.Response('{"status":404,"message":"not found"}', 404)
-        : quote();
+    Future<http.Response> respond(http.Request request) async => quote();
 
     final first = await sync(respond);
     expect(first.addedRates, 2);
@@ -243,15 +341,14 @@ void main() {
     );
   });
 
-  test('reports currencies Frankfurter has no rate for apart', () async {
+  test('reports a currency absent from a partial snapshot', () async {
     final result = await sync(
-      (request) async => request.url.path.contains('/usd/')
-          ? http.Response('not found', 404)
-          : quote(),
+      (_) async =>
+          http.Response('{"date":"2026-10-29","usd":{"usd":1,"eur":1.2}}', 200),
     );
 
     expect(result.addedRates, 1);
-    expect(result.unavailableCurrencies, ['USD']);
+    expect(result.unavailableCurrencies, ['GBP']);
     expect(result.connectionFailed, isFalse);
   });
 

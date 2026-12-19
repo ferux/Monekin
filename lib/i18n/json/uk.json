@@ -13,6 +13,7 @@
     "see-more-count": "Показати ще ({{n}})",
     "see-all": "Показати все",
     "see-all-count": "Показати все ({{n}})",
+    "show-less": "Показати менше",
     "select-all": "Вибрати все",
     "deselect-all": "Скасувати вибір всього",
     "select": "Вибрати",
@@ -760,7 +761,7 @@
     "currency-manager.descr": "Налаштуйте вашу валюту та її обмінні курси з іншими",
     "preferred-currency": "Перевагова/базова валюта",
     "update-rates": "Оновити курси",
-    "update-rates-loading": "Отримання курсів обміну від Frankfurter…",
+    "update-rates-loading": "Отримання курсів валют…",
     "update-rates-success": {
       "one": "Сьогоднішній курс оновлено для 1 валюти",
       "other": "Сьогоднішні курси оновлено для {{n}} валют"

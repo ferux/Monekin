@@ -1,20 +1,21 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:csv/csv.dart';
+import 'package:drift/isolate.dart' show DriftRemoteException;
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/backup/auto_backup_service.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
-import 'package:monekin/core/database/services/taxonomy/taxonomy_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
-import 'package:monekin/core/utils/logger.dart';
 import 'package:monekin/main.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart';
 
 class BackupDatabaseService {
   AppDB db = AppDB.instance;
@@ -46,8 +47,19 @@ class BackupDatabaseService {
     return file.writeAsBytes(dbFileInBytes, mode: FileMode.write);
   }
 
-  Future<Uint8List> getDbFileInBytes() async =>
-      File(await db.databasePath).readAsBytes();
+  Future<Uint8List> getDbFileInBytes() async {
+    final workDirectory = await Directory.systemTemp.createTemp(
+      'monekin-backup-',
+    );
+    final snapshot = File(path.join(workDirectory.path, 'snapshot.db'));
+
+    try {
+      await db.customStatement('VACUUM INTO ?', [snapshot.path]);
+      return await snapshot.readAsBytes();
+    } finally {
+      await workDirectory.delete(recursive: true);
+    }
+  }
 
   /// Saves when the last backup of the database was made and how many
   /// transactions it had, to know later how many changes are not backed up.
@@ -77,6 +89,11 @@ class BackupDatabaseService {
     String listSeparator = '|',
   }) {
     final dateFormatter = DateFormat('yyyy-MM-dd HH:mm:ss');
+    final hasGroups = data.any(
+      (transaction) =>
+          transaction.account.groupName?.isNotEmpty == true ||
+          transaction.receivingAccount?.groupName?.isNotEmpty == true,
+    );
     final processedData = <List<String?>>[
       // Header
       [
@@ -90,6 +107,7 @@ class BackupDatabaseService {
         'Category',
         'Subcategory',
         'Tags',
+        if (hasGroups) 'Account group',
       ],
     ];
 
@@ -108,7 +126,7 @@ class BackupDatabaseService {
         // Notes
         transaction.notes ?? '',
         // Account
-        account.name,
+        account.fullName,
         // Currency
         account.currencyId,
         // Category
@@ -122,6 +140,7 @@ class BackupDatabaseService {
         category?.parentCategory != null ? category!.name : '',
         // Tags
         transaction.tags.map((e) => e.name).join(listSeparator),
+        if (hasGroups) account.groupName ?? '',
       ];
 
       if (transaction.isTransfer) {
@@ -168,66 +187,7 @@ class BackupDatabaseService {
       return false;
     }
 
-    // Delete the previous database
-    String dbPath = await db.databasePath;
-
-    final currentDBContent = await File(dbPath).readAsBytes();
-
-    // Load the new database
-    await File(
-      dbPath,
-    ).writeAsBytes(await selectedFile.readAsBytes(), mode: FileMode.write);
-
-    try {
-      final dbVersion = int.parse(
-        (await AppDataService.instance
-            .getAppDataItem(AppDataKey.dbVersion)
-            .first)!,
-      );
-
-      if (dbVersion < db.schemaVersion) {
-        await db.migrateDB(dbVersion, db.schemaVersion);
-      }
-
-      // The imported database may predate the classification taxonomies
-      // (an old backup, or one just migrated from v12): seed the built-in
-      // taxonomies when they're missing. No-op when they already exist.
-      await TaxonomyService.instance.ensureSeeded();
-
-      db.markTablesUpdated(db.allTables);
-    } catch (e) {
-      Logger.printDebug('Error\n: $e');
-
-      if (e is MigrationFailedException) {
-        // Try restore the previous success migration:
-
-        final previousDbBackupPath = path.join(
-          path.dirname(dbPath),
-          '${path.basenameWithoutExtension(dbPath)}.pre_import_backup.db',
-        );
-
-        await File(
-          previousDbBackupPath,
-        ).writeAsBytes(currentDBContent, mode: FileMode.write);
-
-        Logger.printDebug(
-          'Previous database saved at $previousDbBackupPath before keeping '
-          'the partially-migrated import.',
-        );
-
-        db.markTablesUpdated(db.allTables);
-
-        // Surface the real cause instead of the generic message.
-        rethrow;
-      }
-
-      // The file isn't a valid Monekin database at all: fully revert so the
-      // app keeps working with the user's original data.
-      await File(dbPath).writeAsBytes(currentDBContent, mode: FileMode.write);
-      db.markTablesUpdated(db.allTables);
-
-      throw Exception('The database is invalid or could not be readed');
-    }
+    await restoreDatabaseFile(selectedFile);
 
     // The cached settings and app data still belong to the replaced database
     await UserSettingService.instance.initializeGlobalStateMap();
@@ -236,6 +196,41 @@ class BackupDatabaseService {
     appStateKey.currentState?.refreshAppState();
 
     return true;
+  }
+
+  Future<void> restoreDatabaseFile(File selectedFile) async {
+    final destinationPath = await db.databasePath;
+    final workDirectory = await Directory.systemTemp.createTemp(
+      'monekin-import-',
+    );
+    final stagedPath = path.join(workDirectory.path, 'import.db');
+    final sourcePath = selectedFile.path;
+
+    try {
+      await _snapshotBackupFile(sourcePath, stagedPath);
+
+      final stagedDatabase = AppDB.forImport(File(stagedPath));
+      try {
+        await stagedDatabase.validateImport();
+      } on DriftRemoteException catch (error, stack) {
+        // A beforeOpen error crosses both the migration and query boundaries.
+        Object cause = error;
+        var causeStack = stack;
+        while (cause is DriftRemoteException) {
+          causeStack = cause.remoteStackTrace ?? causeStack;
+          cause = cause.remoteCause;
+        }
+        Error.throwWithStackTrace(cause, causeStack);
+      } finally {
+        await stagedDatabase.close();
+      }
+
+      await db.customSelect('SELECT 1').get();
+      await _replaceDatabaseContents(stagedPath, destinationPath);
+      db.markTablesUpdated(db.allTables);
+    } finally {
+      await workDirectory.delete(recursive: true);
+    }
   }
 
   Future<File?> pickAndReadSingleFile({
@@ -262,3 +257,31 @@ class BackupDatabaseService {
         .toList();
   }
 }
+
+Future<void> _snapshotBackupFile(String sourcePath, String destinationPath) =>
+    Isolate.run(() {
+      final source = sqlite3.open(sourcePath, mode: OpenMode.readOnly);
+      try {
+        source.execute('VACUUM INTO ?', [destinationPath]);
+      } finally {
+        source.close();
+      }
+    });
+
+Future<void> _replaceDatabaseContents(
+  String sourcePath,
+  String destinationPath,
+) => Isolate.run(() async {
+  final source = sqlite3.open(sourcePath, mode: OpenMode.readOnly);
+  try {
+    final destination = sqlite3.open(destinationPath, mode: OpenMode.readWrite);
+    try {
+      destination.execute('PRAGMA busy_timeout = 5000');
+      await source.backup(destination, nPage: -1).drain<void>();
+    } finally {
+      destination.close();
+    }
+  } finally {
+    source.close();
+  }
+});

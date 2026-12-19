@@ -139,16 +139,55 @@ class ExchangeRateService {
     required String currencyCode,
     DateTime? date,
   }) {
-    date ??= DateTime.now();
+    return _lastExchangeRate(
+      currencyCode,
+      date ?? DateTime.now(),
+    ).watchSingleOrNull();
+  }
 
-    return db
-        .getExchangeRates(
-          predicate: (e, currency) =>
-              e.currencyCode.equals(currencyCode) &
-              e.date.isSmallerOrEqualValue(date!.toIso8601String()),
-          limit: 1,
-        )
-        .watchSingleOrNull();
+  Selectable<ExchangeRate> _lastExchangeRate(
+    String currencyCode,
+    DateTime date,
+  ) {
+    return db.getExchangeRates(
+      predicate: (e, currency) =>
+          e.currencyCode.equals(currencyCode) &
+          e.date.isSmallerOrEqualValue(date.toIso8601String()),
+      limit: 1,
+    );
+  }
+
+  /// The latest available historical rate, or null if either quote is missing.
+  Future<double?> findExchangeRate({
+    required String fromCurrency,
+    required String toCurrency,
+    required DateTime date,
+  }) async {
+    if (fromCurrency == toCurrency) return 1;
+
+    return db.transaction(() async {
+      final preferred =
+          await (db.select(db.userSettings)..where(
+                (s) => s.settingKey.equalsValue(SettingKey.preferredCurrency),
+              ))
+              .getSingleOrNull();
+      if (preferred == null) return null;
+
+      Future<double?> rateToPreferred(String currency) async {
+        if (currency == preferred.settingValue) return 1;
+
+        final quote = await _lastExchangeRate(currency, date).getSingleOrNull();
+        final rate = quote?.exchangeRate;
+        return rate != null && rate.isFinite && rate > 0 ? rate : null;
+      }
+
+      final fromRate = await rateToPreferred(fromCurrency);
+      final toRate = await rateToPreferred(toCurrency);
+      if (fromRate == null || toRate == null) return null;
+
+      final rate = fromRate / toRate;
+      return rate.isFinite && rate > 0 ? rate : null;
+    });
   }
 
   Stream<double> calculateExchangeRateToPreferredCurrency({

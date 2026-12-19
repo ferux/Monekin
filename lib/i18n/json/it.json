@@ -13,6 +13,7 @@
     "see-more-count": "Mostra altri ({{n}})",
     "see-all": "Vedi tutto",
     "see-all-count": "Vedi tutto ({{n}})",
+    "show-less": "Mostra meno",
     "select-all": "Seleziona tutto",
     "deselect-all": "Deseleziona tutto",
     "select": "Seleziona",
@@ -760,7 +761,7 @@
     "currency-manager.descr": "Configura la tua valuta e i suoi tassi di cambio con altre",
     "preferred-currency": "Valuta preferita/base",
     "update-rates": "Aggiorna i tassi",
-    "update-rates-loading": "Recupero dei tassi di cambio da Frankfurter…",
+    "update-rates-loading": "Recupero dei tassi di cambio…",
     "update-rates-success": {
       "one": "Tasso di cambio di oggi aggiornato per 1 valuta",
       "other": "Tassi di cambio di oggi aggiornati per {{n}} valute"

@@ -6,6 +6,7 @@ import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/supported-icon/icon_displayer.dart';
 import 'package:monekin/core/models/tags/tag.dart';
+import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/rule_recurrent_limit.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
@@ -24,6 +25,7 @@ class MoneyTransaction extends TransactionInDB {
   double? currentValueInDestinyInPreferredCurrency;
 
   List<Tag> tags;
+  PurchaseReceipt? purchaseReceipt;
 
   MoneyTransaction({
     required super.id,
@@ -98,7 +100,7 @@ class MoneyTransaction extends TransactionInDB {
     if (isInvestment) {
       return t.transaction.types.investment(n: 1);
     }
-    return t.transfer.transfer_to(account: receivingAccount!.name);
+    return t.transfer.transfer_to(account: receivingAccount!.label());
   }
 
   /// Get the color that represent this category. Will be the category color when the transaction is an income or an expense, and the primary color of the app otherwise

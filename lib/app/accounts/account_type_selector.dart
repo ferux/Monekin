@@ -8,13 +8,13 @@ import 'package:monekin/i18n/generated/translations.g.dart';
 
 /// Opens a bottom sheet for choosing an account type.
 ///
-/// Returns the selected [AccountType] immediately when the user taps an option,
+/// Returns the selected [AccountFormType] immediately when the user taps an option,
 /// or `null` if the sheet is dismissed without a selection.
-Future<AccountType?> showAccountTypeSelector(
+Future<AccountFormType?> showAccountTypeSelector(
   BuildContext context, {
-  required AccountType selectedType,
+  required AccountFormType selectedType,
 }) {
-  return RouteUtils.showResponsiveModal<AccountType>(
+  return RouteUtils.showResponsiveModal<AccountFormType>(
     context,
     builder: (context) => _AccountTypeSelectorSheet(selectedType: selectedType),
   );
@@ -23,7 +23,7 @@ Future<AccountType?> showAccountTypeSelector(
 class _AccountTypeSelectorSheet extends StatelessWidget {
   const _AccountTypeSelectorSheet({required this.selectedType});
 
-  final AccountType selectedType;
+  final AccountFormType selectedType;
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +42,7 @@ class _AccountTypeSelectorSheet extends StatelessWidget {
           spacing: 8,
           mainAxisSize: MainAxisSize.min,
           children: [
-            ...AccountType.values.map(
+            ...AccountFormType.values.map(
               (type) => OutlinedButtonStacked(
                 text: type.title(context),
                 alignLeft: true,
