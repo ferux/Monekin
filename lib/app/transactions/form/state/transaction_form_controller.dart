@@ -104,6 +104,7 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController purchaseAmountController =
       TextEditingController();
   Currency? purchaseCurrency;
+  Currency? _importedPurchaseCurrency;
   bool isPurchaseChargeEstimated = false;
   bool isEstimatingPurchaseCharge = false;
   int _purchaseEstimateRequest = 0;
@@ -575,14 +576,16 @@ class TransactionFormController extends ChangeNotifier {
     try {
       parsed = evaluateExpression(raw);
     } catch (_) {
-      if (showsPurchaseReceipt) {
+      if (showsPurchaseReceipt || _importedPurchaseCurrency != null) {
         transactionValue = 0;
         _safeNotify();
       }
       return;
     }
 
-    transactionValue = parsed;
+    transactionValue = _importedPurchaseCurrency != null && !parsed.isFinite
+        ? 0
+        : parsed;
     _safeNotify();
   }
 
@@ -594,6 +597,7 @@ class TransactionFormController extends ChangeNotifier {
     _clearEstimatedCharge();
     purchaseAmountController.clear();
     purchaseCurrency = currency;
+    if (_importedPurchaseCurrency != null) _importedPurchaseCurrency = currency;
     _safeNotify();
   }
 
@@ -707,8 +711,9 @@ class TransactionFormController extends ChangeNotifier {
 
   void onTransactionTypeChanged(TransactionType newType) {
     if (newType == transactionType) return;
-    if (newType != TransactionType.expense && showsPurchaseReceipt) {
-      setPurchaseCurrency(null);
+    if (newType != TransactionType.expense) {
+      _importedPurchaseCurrency = null;
+      if (showsPurchaseReceipt) setPurchaseCurrency(null);
     }
 
     transactionType = newType;
@@ -738,6 +743,7 @@ class TransactionFormController extends ChangeNotifier {
     final prefill = expensePrefill;
     if (prefill != null) {
       fromAccount = prefill.account;
+      _importedPurchaseCurrency = prefill.currency;
       titleController.text = prefill.merchant ?? '';
       if (prefill.currency.code == prefill.account.currencyId) {
         transactionValue = prefill.amount;
@@ -1321,20 +1327,36 @@ class TransactionFormController extends ChangeNotifier {
   void setFromAccount(Account? a) {
     final changedChargeCurrency = fromAccount?.currencyId != a?.currencyId;
     fromAccount = a;
-    if (showsPurchaseReceipt && changedChargeCurrency) {
-      _cancelPurchaseEstimate();
-      isPurchaseChargeEstimated = false;
-
-      if (purchaseCurrency?.code == a?.currencyId) {
-        transactionValue = purchaseAmount ?? 0;
-        purchaseAmountController.clear();
-        purchaseCurrency = null;
-      } else {
-        transactionValue = 0;
-      }
-      syncAmountFieldFromTransactionValue();
+    if (transactionType == TransactionType.expense && changedChargeCurrency) {
+      _changePurchaseChargeCurrency(a?.currencyId);
     }
     _safeNotify();
+  }
+
+  void _changePurchaseChargeCurrency(String? chargeCurrencyCode) {
+    if (!showsPurchaseReceipt) {
+      final importedCurrency = _importedPurchaseCurrency;
+      if (importedCurrency == null ||
+          importedCurrency.code == chargeCurrencyCode) {
+        return;
+      }
+
+      purchaseCurrency = importedCurrency;
+      purchaseAmountController.text = transactionValue.isFinite
+          ? _plainNumber(transactionValue)
+          : '';
+    }
+
+    _cancelPurchaseEstimate();
+    isPurchaseChargeEstimated = false;
+    if (purchaseCurrency?.code == chargeCurrencyCode) {
+      transactionValue = purchaseAmount ?? 0;
+      purchaseAmountController.clear();
+      purchaseCurrency = null;
+    } else {
+      transactionValue = 0;
+    }
+    syncAmountFieldFromTransactionValue();
   }
 
   void setTransferAccount(Account? a) {
