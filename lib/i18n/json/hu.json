@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "Vásárlás {{amount}} {{currency}}, kártya {{card}}, kereskedő {{merchant}}",
+    "example_merchant": "Minta Kávézó",
+    "private_preview": "Vásárlás felismerve"
+  },
   "UI-ACTIONS": {
     "cancel": "Mégse",
     "confirm": "Megerősítés",

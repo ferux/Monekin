@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart' hide BottomNavigationBar;
 import 'package:monekin/app/budgets/budgets_page.dart';
 import 'package:monekin/app/home/widgets/new_transaction_fl_button.dart';
@@ -14,6 +13,7 @@ import 'package:monekin/core/presentation/animations/animate_fab.dart';
 import 'package:monekin/core/presentation/responsive/breakpoints.dart';
 import 'package:monekin/core/routes/destinations.dart';
 import 'package:monekin/core/services/home_widgets/home_widget_service.dart';
+import 'package:monekin/core/services/notifications/notification_diagnostics.dart';
 import 'package:monekin/core/utils/app_utils.dart';
 import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
 
@@ -37,7 +37,7 @@ class PageSwitcherState extends State<PageSwitcher> {
   void initState() {
     super.initState();
 
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (NotificationDiagnostics.isSupported) {
       _clipboard = ClipboardImportListener(
         (purchase) async => purchaseBannerKey.currentState?.show(purchase),
       );

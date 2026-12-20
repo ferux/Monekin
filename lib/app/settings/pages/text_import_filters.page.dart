@@ -4,12 +4,38 @@ import 'package:flutter/services.dart'
     show PlatformException, SmartDashesType, SmartQuotesType;
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/layout/page_framework.dart';
+import 'package:monekin/core/presentation/helpers/import_amount.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/services/notifications/text_import.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 const _maxRules = 20;
+
+/// Keep the sample and its named groups in the same order in every language.
+({String expression, String text}) filterExample(Translations t) {
+  final strings = t.ferux_text;
+  final template = strings.example_message(
+    amount: '@amount@',
+    currency: '@currency@',
+    card: '@card@',
+    merchant: '@merchant@',
+  );
+  final pattern = RegExp.escape(template)
+      .replaceFirst('@amount@', r'(?<amount>\d+(?:[.,]\d{2})?)')
+      .replaceFirst('@currency@', r'(?<currency>[A-Z]{3})')
+      .replaceFirst('@card@', r'(?<card>\d{4})')
+      .replaceFirst('@merchant@', r'(?<merchant>.+)');
+  return (
+    expression: '^$pattern\$',
+    text: strings.example_message(
+      amount: '12.34',
+      currency: 'EUR',
+      card: '0042',
+      merchant: strings.example_merchant,
+    ),
+  );
+}
 
 class TextImportFiltersPage extends StatefulWidget {
   const TextImportFiltersPage({super.key});
@@ -177,10 +203,6 @@ class _RuleEditor extends StatefulWidget {
 }
 
 class _RuleEditorState extends State<_RuleEditor> {
-  static const _exampleExpression =
-      r'^Purchase (?<amount>\d+(?:[.,]\d{2})?) (?<currency>[A-Z]{3}) card (?<card>\d{4}) at (?<merchant>.+)$';
-  static const _exampleText = 'Purchase 12.34 EUR card 0042 at Example Cafe';
-
   late final _name = TextEditingController(text: widget.rule?.name);
   late final _expression = TextEditingController(text: widget.rule?.expression);
   final _sample = TextEditingController();
@@ -208,8 +230,9 @@ class _RuleEditorState extends State<_RuleEditor> {
   }
 
   void _insertExample() {
-    _expression.text = _exampleExpression;
-    if (_sample.text.isEmpty) _sample.text = _exampleText;
+    final example = filterExample(Translations.of(context));
+    _expression.text = example.expression;
+    if (_sample.text.isEmpty) _sample.text = example.text;
     setState(() {
       _expressionError = null;
       _sampleError = null;
@@ -321,12 +344,16 @@ class _RuleEditorState extends State<_RuleEditor> {
     final preview = _preview;
     if (preview == null) return Text(t.ferux_text.no_match);
 
-    final minor = preview.amountMinor;
-    final fraction = (minor % 100).toString().padLeft(2, '0');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('${minor ~/ 100}.$fraction ${preview.currency}'),
+        Text(
+          formatImportAmount(
+            Localizations.localeOf(context),
+            preview.amountMinor,
+            preview.currency,
+          ),
+        ),
         if (preview.cardLastFour case final card?)
           Text(t.ferux_diagnostics.card_ending(digits: card)),
         if (preview.merchant case final merchant?) Text(merchant),

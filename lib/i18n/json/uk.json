@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "Покупка на {{amount}} {{currency}} з картки {{card}} у закладі {{merchant}}",
+    "example_merchant": "Кав’ярня «Приклад»",
+    "private_preview": "Покупку розпізнано"
+  },
   "UI-ACTIONS": {
     "cancel": "Скасувати",
     "confirm": "Підтвердити",

@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "Kart {{card}} ile {{amount}} {{currency}} tutarında alışveriş, iş yeri {{merchant}}",
+    "example_merchant": "Örnek Kafe",
+    "private_preview": "Alışveriş algılandı"
+  },
   "UI-ACTIONS": {
     "cancel": "İptal",
     "confirm": "Onayla",

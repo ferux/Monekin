@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/accounts/all_accounts_page.dart';
 import 'package:monekin/app/categories/categories_list_page.dart';
@@ -14,6 +13,7 @@ import 'package:monekin/core/extensions/padding.extension.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/saved_filters_list_page.dart';
 import 'package:monekin/core/routes/route_utils.dart';
+import 'package:monekin/core/services/notifications/notification_diagnostics.dart';
 import 'package:monekin/core/services/notifications/notification_service.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
@@ -57,7 +57,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () =>
                     RouteUtils.pushRoute(const NotificationsSettingsPage()),
               ),
-            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+            if (NotificationDiagnostics.isSupported)
               _SettingRouteTile(
                 title: t.ferux_diagnostics.title,
                 subtitle: t.ferux_diagnostics.subtitle,

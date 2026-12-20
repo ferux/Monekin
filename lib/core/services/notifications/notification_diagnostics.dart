@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 typedef NotificationSource = ({String package, String label});
@@ -43,6 +44,9 @@ typedef DiagnosticsSnapshot = ({
 /// Only masked fields cross the channel by default. Android prepares clipboard
 /// data from its masked archive so no original can be passed back for copying.
 abstract final class NotificationDiagnostics {
+  static bool get isSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   static const _channel = MethodChannel(
     'com.ferux.monekin/notification_diagnostics',
   );
@@ -101,7 +105,9 @@ abstract final class NotificationDiagnostics {
 
   static Future<void> clear() => _channel.invokeMethod('clear');
 
-  static Future<void> reset() => _channel.invokeMethod('reset');
+  static Future<void> reset() async {
+    if (isSupported) await _channel.invokeMethod<void>('reset');
+  }
 
   static Future<NotificationOriginal?> original(String id) async {
     final data = await _channel.invokeMapMethod<String, Object?>(

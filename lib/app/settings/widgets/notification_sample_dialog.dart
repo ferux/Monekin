@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:monekin/core/presentation/helpers/import_amount.dart';
 import 'package:monekin/core/services/notifications/notification_diagnostics.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
@@ -91,7 +92,11 @@ class _NotificationSampleDialogState extends State<NotificationSampleDialog> {
             Text(kind.label(context), style: theme.textTheme.titleMedium),
             if (_original?.amountMinor case final minor?)
               Text(
-                '${minor ~/ 100}.${(minor % 100).toString().padLeft(2, '0')} ${_original!.currency}',
+                formatImportAmount(
+                  Localizations.localeOf(context),
+                  minor,
+                  _original!.currency,
+                ),
                 style: theme.textTheme.headlineSmall,
               ),
             if (_original?.merchant case final merchant?) Text(merchant),

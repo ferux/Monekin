@@ -31,6 +31,9 @@
     }
   },
   "FERUX_TEXT": {
+    "example_message": "Purchase {{amount}} {{currency}} card {{card}} at {{merchant}}",
+    "example_merchant": "Example Cafe",
+    "private_preview": "Purchase recognized",
     "section": "Import from text",
     "notifications": "Notification diagnostics",
     "clipboard": "Check clipboard on open",

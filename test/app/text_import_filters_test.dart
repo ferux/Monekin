@@ -5,6 +5,19 @@ import 'package:monekin/app/settings/pages/text_import_filters.page.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
+  test('the sample regex extracts all four fields in every locale', () async {
+    for (final locale in AppLocale.values) {
+      final strings = await locale.build();
+      final example = filterExample(strings);
+      final match = RegExp(example.expression).firstMatch(example.text);
+      expect(match, isNotNull, reason: locale.name);
+      expect(match!.namedGroup('amount'), '12.34');
+      expect(match.namedGroup('currency'), 'EUR');
+      expect(match.namedGroup('card'), '0042');
+      expect(match.namedGroup('merchant'), strings.ferux_text.example_merchant);
+    }
+  });
+
   const channel = MethodChannel('com.ferux.monekin/notification_diagnostics');
   const example = 'Purchase 12.34 EUR card 0042 at Example Cafe';
   const priorRule = {

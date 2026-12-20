@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "尾号 {{card}} 的卡消费 {{amount}} {{currency}}，商户为 {{merchant}}",
+    "example_merchant": "示例咖啡馆",
+    "private_preview": "已识别消费"
+  },
   "UI-ACTIONS": {
     "cancel": "取消",
     "confirm": "确认",

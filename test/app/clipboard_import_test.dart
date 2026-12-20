@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +10,11 @@ import 'package:monekin/core/database/services/user-setting/app_lock_service.dar
 import 'package:monekin/core/database/services/user-setting/private_mode_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/presentation/helpers/import_amount.dart';
+import 'package:monekin/core/routes/content_modal_observer.dart';
+import 'package:monekin/core/routes/root_navigator_observer.dart';
 import 'package:monekin/core/services/notifications/text_import.dart';
+import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
@@ -20,6 +26,22 @@ void main() {
     debit: false,
   );
   const channel = MethodChannel('com.ferux.monekin/notification_diagnostics');
+
+  test('formats hundredths consistently without floating-point rounding', () {
+    expect(
+      formatImportAmount(const Locale('en'), 123405, 'EUR'),
+      '1,234.05 EUR',
+    );
+    expect(
+      formatImportAmount(const Locale('de'), 123405, 'EUR'),
+      '1.234,05 EUR',
+    );
+    expect(formatImportAmount(const Locale('de'), 1, 'EUR'), '0,01 EUR');
+    expect(
+      formatImportAmount(const Locale('en'), 9007199254740991, 'USD'),
+      '90,071,992,547,409.91 USD',
+    );
+  });
 
   testWidgets('checks after unlocking and on return but not in private mode', (
     tester,
@@ -82,6 +104,105 @@ void main() {
     expect(requests, 2);
   });
 
+  testWidgets(
+    'a pending read waits for both root and nested dialogs to close',
+    (tester) async {
+      final binding = tester.binding;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final inner = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: rootNavigatorKey,
+          navigatorObservers: [MainLayoutNavObserver()],
+          home: Navigator(
+            key: inner,
+            observers: [ContentModalObserver()],
+            onGenerateRoute: (_) =>
+                MaterialPageRoute(builder: (_) => const Scaffold()),
+          ),
+        ),
+      );
+      final messenger = binding.defaultBinaryMessenger;
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        reads++;
+        return null;
+      });
+      final listener = ClipboardImportListener((_) async {});
+      addTearDown(() {
+        listener.dispose();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      for (final root in [false, true]) {
+        unawaited(
+          showDialog<void>(
+            context: inner.currentState!.overlay!.context,
+            useRootNavigator: root,
+            builder: (_) => const AlertDialog(),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      inner.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+    },
+  );
+
+  testWidgets('keeps an in-flight match when a modal opens during the read', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var reads = 0;
+    final reply = Completer<Object?>();
+    messenger.setMockMethodCallHandler(channel, (_) {
+      reads++;
+      return reply.future;
+    });
+    final offers = <ParsedPurchase>[];
+    final listener = ClipboardImportListener(
+      (value) async => offers.add(value),
+    );
+    addTearDown(() {
+      listener.dispose();
+      contentModalRoutesCount.value = 0;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await tester.pump();
+    contentModalRoutesCount.value = 1;
+    reply.complete({
+      'amountMinor': purchase.amountMinor,
+      'currency': purchase.currency,
+      'merchant': purchase.merchant,
+      'cardLastFour': purchase.cardLastFour,
+      'debit': purchase.debit,
+    });
+    await tester.pumpAndSettle();
+    expect(offers, isEmpty);
+    contentModalRoutesCount.value = 0;
+    await tester.pumpAndSettle();
+    expect(offers, [purchase]);
+    expect(reads, 1);
+  });
+
   Account card(String name, String primary, List<String> aliases) => Account(
     id: name,
     name: name,
@@ -97,6 +218,63 @@ void main() {
   );
 
   final amount = find.text('73.05 RUB');
+
+  testWidgets(
+    'manual paste keeps Add available in private mode without revealing the message',
+    (tester) async {
+      PrivateModeService.instance.setPrivateMode(true);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'parseText');
+        return {
+          'amountMinor': purchase.amountMinor,
+          'merchant': purchase.merchant,
+          'cardLastFour': purchase.cardLastFour,
+          'currency': purchase.currency,
+          'debit': purchase.debit,
+        };
+      });
+      addTearDown(() {
+        PrivateModeService.instance.setPrivateMode(false);
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      final added = <ParsedPurchase>[];
+      await tester.pumpWidget(
+        TranslationProvider(
+          child: MaterialApp(
+            home: Stack(
+              children: [
+                Scaffold(
+                  body: Builder(
+                    builder: (context) => TextButton(
+                      onPressed: () => pastePurchase(context),
+                      child: const Text('Paste'),
+                    ),
+                  ),
+                ),
+                PurchaseBannerHost(
+                  key: purchaseBannerKey,
+                  onAdd: (_, value) async => added.add(value),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Paste'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Synthetic purchase');
+      await tester.tap(find.text(t.ferux_text.parse));
+      await tester.pumpAndSettle();
+      expect(find.text(t.ferux_text.private_preview), findsOneWidget);
+      expect(amount, findsNothing);
+      expect(find.text('Example shop'), findsNothing);
+      expect(find.textContaining('0042'), findsNothing);
+      await tester.tap(find.text(t.ui_actions.add));
+      await tester.pumpAndSettle();
+      expect(added, [purchase]);
+    },
+  );
 
   Future<GlobalKey<PurchaseBannerHostState>> open(
     WidgetTester tester, {

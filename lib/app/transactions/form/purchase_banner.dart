@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/core/database/services/user-setting/private_mode_service.dart';
+import 'package:monekin/core/presentation/helpers/import_amount.dart';
 import 'package:monekin/core/services/notifications/text_import.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
@@ -82,6 +83,7 @@ class _PurchaseBannerState extends State<_PurchaseBanner>
   late final Timer _timeout;
   late final AppLifecycleListener _lifecycle;
   late final StreamSubscription<bool> _privacy;
+  final _hideDetails = PrivateModeService.instance.isPrivate;
   bool _closing = false;
 
   @override
@@ -92,7 +94,7 @@ class _PurchaseBannerState extends State<_PurchaseBanner>
     _privacy = PrivateModeService.instance.privateModeStream.listen((
       isPrivate,
     ) {
-      if (isPrivate) _hide();
+      if (isPrivate && !_hideDetails) _hide();
     });
     _animation.forward();
   }
@@ -198,10 +200,22 @@ class _PurchaseBannerState extends State<_PurchaseBanner>
   Widget _details(BuildContext context) {
     final t = Translations.of(context);
     final theme = Theme.of(context);
+    if (_hideDetails) {
+      return Semantics(
+        liveRegion: true,
+        child: Text(
+          t.ferux_text.private_preview,
+          style: theme.textTheme.titleSmall,
+        ),
+      );
+    }
+
     final purchase = widget.purchase;
-    final minor = purchase.amountMinor;
-    final amount =
-        '${minor ~/ 100}.${(minor % 100).toString().padLeft(2, '0')} ${purchase.currency}';
+    final amount = formatImportAmount(
+      Localizations.localeOf(context),
+      purchase.amountMinor,
+      purchase.currency,
+    );
     final description =
         purchase.merchant ??
         (purchase.debit ? t.ferux_diagnostics.debit : t.ferux_text.purchase);

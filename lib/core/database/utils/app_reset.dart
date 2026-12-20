@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
 import 'package:monekin/core/database/services/category/category_service.dart';
@@ -14,7 +12,7 @@ import 'package:monekin/core/services/notifications/notification_diagnostics.dar
 /// is shown again. The language and appearance settings are only restored if
 /// [resetAppearance] is `true`.
 Future<void> resetApp({required bool resetAppearance}) async {
-  if (Platform.isAndroid) await NotificationDiagnostics.reset();
+  await NotificationDiagnostics.reset();
 
   final db = AppDB.instance;
 
