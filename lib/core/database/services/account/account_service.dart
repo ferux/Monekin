@@ -16,6 +16,8 @@ import 'package:rxdart/rxdart.dart';
 enum AccountDataFilter { income, expense, balance }
 
 class AccountService {
+  static final _cardEndingPattern = RegExp(r'^[0-9]{4}$');
+
   final AppDB db;
 
   AccountService._(this.db);
@@ -49,9 +51,23 @@ class AccountService {
       }
 
       final updated = await db.update(db.accounts).replace(account);
-      if (updated && account is Account) await _saveAccountExtension(account);
+      if (!updated) return false;
 
-      return updated;
+      if (account is Account) {
+        await _saveAccountExtension(account);
+      } else if (currentAccount.type != account.type) {
+        await _deleteCardAliases(account.id);
+        await db.customUpdate(
+          '''
+          UPDATE ferux_accounts SET is_card = 0, card_last_four = NULL
+          WHERE account_id = ?
+          ''',
+          variables: [Variable.withString(account.id)],
+          updates: {db.accounts},
+        );
+      }
+
+      return true;
     });
   }
 
@@ -64,7 +80,9 @@ class AccountService {
 
   Future<void> _saveAccountExtension(Account account) async {
     final isCard = account.formType == AccountFormType.card;
+    if (isCard) _validateCardEndings(account);
 
+    await _deleteCardAliases(account.id);
     if (!isCard && account.includeInAvailable) {
       await db.customUpdate(
         'DELETE FROM ferux_accounts WHERE account_id = ?',
@@ -90,6 +108,44 @@ class AccountService {
         Variable<String>(isCard ? account.cardLastFour : null),
         Variable.withInt(account.includeInAvailable ? 1 : 0),
       ],
+      updates: {db.accounts},
+    );
+
+    if (isCard && account.cardAliases.isNotEmpty) {
+      await db.batch((batch) {
+        for (final (position, ending) in account.cardAliases.indexed) {
+          batch.customStatement(
+            '''
+            INSERT INTO ferux_card_aliases (account_id, position, card_last_four)
+            VALUES (?, ?, ?)
+            ''',
+            [account.id, position, ending],
+          );
+        }
+      });
+    }
+  }
+
+  void _validateCardEndings(Account account) {
+    final endings = <String>{};
+    for (final ending in [?account.cardLastFour, ...account.cardAliases]) {
+      if (ending.length != 4 || !_cardEndingPattern.hasMatch(ending)) {
+        throw const FormatException(
+          'Card endings must contain four ASCII digits.',
+        );
+      }
+      if (!endings.add(ending)) {
+        throw const FormatException(
+          'Card endings must be unique within an account.',
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteCardAliases(String accountId) async {
+    await db.customUpdate(
+      'DELETE FROM ferux_card_aliases WHERE account_id = ?',
+      variables: [Variable.withString(accountId)],
       updates: {db.accounts},
     );
   }
@@ -128,12 +184,17 @@ class AccountService {
     if (accounts.isEmpty) return accounts;
 
     final rows = await db.customSelect('''
-      SELECT account_id, is_card, card_last_four, include_in_available
-      FROM ferux_accounts
+      SELECT
+        options.account_id, options.is_card, options.card_last_four,
+        options.include_in_available, aliases.card_last_four AS alias_ending
+      FROM ferux_accounts AS options
+      LEFT JOIN ferux_card_aliases AS aliases ON aliases.account_id = options.account_id
+      ORDER BY options.account_id, aliases.position
     ''').get();
-    final extensionByAccountId = {
-      for (final row in rows) row.read<String>('account_id'): row,
-    };
+    final extensionByAccountId = groupBy(
+      rows,
+      (row) => row.read<String>('account_id'),
+    );
 
     return [
       for (final account in accounts)
@@ -141,10 +202,16 @@ class AccountService {
           Account.fromDB(
             account,
             account.currency,
-            isCard: savedOptions.read<int>('is_card') == 1,
-            cardLastFour: savedOptions.readNullable<String>('card_last_four'),
+            isCard: savedOptions.first.read<int>('is_card') == 1,
+            cardLastFour: savedOptions.first.readNullable<String>(
+              'card_last_four',
+            ),
+            cardAliases: [
+              for (final option in savedOptions)
+                ?option.readNullable<String>('alias_ending'),
+            ],
             includeInAvailable:
-                savedOptions.read<int>('include_in_available') == 1,
+                savedOptions.first.read<int>('include_in_available') == 1,
           )
         else
           account,

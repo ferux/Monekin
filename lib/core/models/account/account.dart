@@ -149,6 +149,7 @@ class Account extends AccountInDB {
     required this.currency,
     this.isCard = false,
     this.cardLastFour,
+    this.cardAliases = const [],
     this.includeInAvailable = true,
     super.isSaving = false,
     super.trackingMode = AccountTrackingMode.transactions,
@@ -166,7 +167,12 @@ class Account extends AccountInDB {
 
   final bool isCard;
   final String? cardLastFour;
+  final List<String> cardAliases;
   final bool includeInAvailable;
+
+  bool matchesCardEnding(String ending) =>
+      formType == AccountFormType.card &&
+      (cardLastFour == ending || cardAliases.contains(ending));
 
   AccountFormType get formType => switch (type) {
     AccountType.investment => AccountFormType.investment,
@@ -182,6 +188,7 @@ class Account extends AccountInDB {
   bool matchesSearch(String query) {
     final search = query.trim().toLowerCase();
     return label().toLowerCase().contains(search) ||
+        cardAliases.any((alias) => alias.contains(search)) ||
         fullName.toLowerCase().contains(search);
   }
 
@@ -232,6 +239,7 @@ class Account extends AccountInDB {
     CurrencyInDB currency, {
     bool isCard = false,
     String? cardLastFour,
+    List<String> cardAliases = const [],
     bool includeInAvailable = true,
   }) => Account(
     id: account.id,
@@ -252,6 +260,7 @@ class Account extends AccountInDB {
     color: account.color,
     isCard: isCard,
     cardLastFour: cardLastFour,
+    cardAliases: cardAliases,
     includeInAvailable: includeInAvailable,
   );
 }

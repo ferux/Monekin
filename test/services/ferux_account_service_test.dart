@@ -92,6 +92,138 @@ void main() {
     expect(saved.cardLastFour, '0042');
   });
 
+  test('preserves ordered aliases and watches alias-only edits', () async {
+    await service.insertAccount(
+      _account(cardAliases: ['0007', '9999', '0123']),
+    );
+    await service.insertAccount(
+      _account(id: 'another', name: 'Another card', cardAliases: ['0007']),
+    );
+
+    final card = service.getAccountById('card');
+    final initial = (await card.first)!;
+    expect(initial.cardLastFour, '0042');
+    expect(initial.cardAliases, ['0007', '9999', '0123']);
+    expect((await service.getAccountById('another').first)?.cardAliases, [
+      '0007',
+    ]);
+
+    await service.updateAccount(initial.copyWith(iniValue: 200));
+    expect((await card.first)?.cardAliases, initial.cardAliases);
+
+    final reordered = card.firstWhere(
+      (account) => account?.cardAliases.contains('9999') == false,
+    );
+    await service.updateAccount(_account(cardAliases: ['0123', '0007']));
+    expect((await reordered)?.cardAliases, ['0123', '0007']);
+
+    await service.updateAccount(_account());
+    expect((await card.first)?.cardAliases, isEmpty);
+  });
+
+  test(
+    'rejects invalid and duplicate endings and preserves saved options',
+    () async {
+      await service.insertAccount(_account(cardAliases: ['0007']));
+
+      for (final aliases in [
+        ['042'],
+        ['１２３４'],
+        ['1234\u0000'],
+        ['0042'],
+        ['0007', '0007'],
+      ]) {
+        await expectLater(
+          service.updateAccount(
+            _account(name: 'New name', cardAliases: aliases),
+          ),
+          throwsFormatException,
+        );
+      }
+
+      final card = (await service.getAccountById('card').first)!;
+      expect(card.name, 'Card');
+      expect(card.cardLastFour, '0042');
+      expect(card.cardAliases, ['0007']);
+    },
+  );
+
+  test(
+    'an alias write failure rolls back the account, primary, and alias edits',
+    () async {
+      await service.insertAccount(_account(cardAliases: ['0007', '0123']));
+      await db.customStatement('''
+      CREATE TRIGGER reject_test_alias
+      BEFORE INSERT ON ferux_card_aliases
+      WHEN NEW.card_last_four = '9999'
+      BEGIN SELECT RAISE(ABORT, 'alias write failed'); END
+    ''');
+
+      await expectLater(
+        service.updateAccount(
+          _account(
+            name: 'New name',
+            cardLastFour: '1234',
+            cardAliases: ['5678', '9999'],
+          ),
+        ),
+        throwsException,
+      );
+
+      final card = (await service.getAccountById('card').first)!;
+      expect(card.name, 'Card');
+      expect(card.cardLastFour, '0042');
+      expect(card.cardAliases, ['0007', '0123']);
+    },
+  );
+
+  test(
+    'clears aliases when card metadata is removed with foreign keys off',
+    () async {
+      await db.customStatement('PRAGMA foreign_keys = OFF');
+      await service.insertAccount(_account(cardAliases: ['0007']));
+      await service.updateAccount(_account(isCard: false, cardLastFour: null));
+
+      expect(
+        (await service.getAccountById('card').first)?.cardAliases,
+        isEmpty,
+      );
+      expect(
+        await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
+        isEmpty,
+      );
+
+      await service.updateAccount(_account(cardAliases: ['0007']));
+      final account = (await service.getAccountById('card').first)!;
+      await service.updateAccount(
+        account.copyWith(type: AccountType.investment),
+      );
+      expect(
+        (await service.getAccountById('card').first)?.cardAliases,
+        isEmpty,
+      );
+      expect(
+        await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
+        isEmpty,
+      );
+    },
+  );
+
+  test('deletes orphaned aliases with foreign keys off', () async {
+    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await service.insertAccount(_account(cardAliases: ['0007']));
+    await db.customStatement(
+      "INSERT INTO ferux_card_aliases VALUES ('missing', 0, '0123')",
+    );
+
+    await service.deleteAccount('card');
+
+    expect(
+      await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
+      isEmpty,
+    );
+  });
+
   test('cards can be created and edited without a card ending', () async {
     await service.insertAccount(_account(cardLastFour: null));
 
@@ -122,7 +254,7 @@ void main() {
   test(
     'deleting an account clears its extension and cascaded receipts',
     () async {
-      await service.insertAccount(_account());
+      await service.insertAccount(_account(cardAliases: ['0007']));
       await db
           .into(db.categories)
           .insert(
@@ -160,6 +292,10 @@ void main() {
         isEmpty,
       );
       expect(
+        await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
+        isEmpty,
+      );
+      expect(
         await db.customSelect('SELECT * FROM ferux_transactions').get(),
         isEmpty,
       );
@@ -173,7 +309,10 @@ void main() {
         .map((row) => row.read<int>('version'));
     final versionsBeforeReset = await migrationHistory.get();
 
-    await service.insertAccount(_account(includeInAvailable: false));
+    await db.customStatement('PRAGMA foreign_keys = OFF');
+    await service.insertAccount(
+      _account(includeInAvailable: false, cardAliases: ['0007']),
+    );
     await db.customStatement(
       "INSERT INTO ferux_settings VALUES ('vacationTagId', 'tag-1')",
     );
@@ -187,9 +326,14 @@ void main() {
     final recreated = (await service.getAccountById('card').first)!;
     expect(recreated.isCard, isFalse);
     expect(recreated.cardLastFour, isNull);
+    expect(recreated.cardAliases, isEmpty);
     expect(recreated.includeInAvailable, isTrue);
     expect(
       await db.customSelect('SELECT * FROM ferux_settings').get(),
+      isEmpty,
+    );
+    expect(
+      await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
       isEmpty,
     );
     expect(await migrationHistory.get(), versionsBeforeReset);
@@ -202,6 +346,7 @@ Account _account({
   String name = 'Card',
   bool isCard = true,
   String? cardLastFour = '0042',
+  List<String> cardAliases = const [],
   bool includeInAvailable = true,
 }) => Account(
   id: id,
@@ -215,5 +360,6 @@ Account _account({
   currency: _currency,
   isCard: isCard,
   cardLastFour: cardLastFour,
+  cardAliases: cardAliases,
   includeInAvailable: includeInAvailable,
 );

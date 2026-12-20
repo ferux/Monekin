@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/backup/backup_database_service.dart';
+import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
+import 'package:monekin/core/models/account/account.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
@@ -52,7 +54,7 @@ void main() {
         );
         expect(
           await database.customSelect('SELECT * FROM ferux_migrations').get(),
-          hasLength(4),
+          hasLength(5),
         );
       },
     );
@@ -119,7 +121,9 @@ void main() {
   );
 
   test('round trips a snapshot and drops orphaned extensions', () async {
-    final account = (await database.select(database.accounts).get()).first;
+    final account = (await database.select(database.accounts).get()).firstWhere(
+      (account) => account.type == AccountType.money,
+    );
     final expense = await database
         .customSelect("SELECT id FROM transactions WHERE type = 'E' LIMIT 1")
         .getSingle();
@@ -141,10 +145,17 @@ void main() {
     await database.customStatement(
       'INSERT INTO ferux_accounts '
       '(account_id, card_last_four, include_in_available, is_card) VALUES (?, ?, ?, ?)',
-      [account.id, null, 0, 1],
+      [account.id, '0042', 0, 1],
     );
     await database.customStatement(
       "INSERT INTO ferux_accounts VALUES ('missing-account', '1234', 1, 1)",
+    );
+    await database.customStatement(
+      '''
+      INSERT INTO ferux_card_aliases VALUES
+        (?, 1, '0123'), (?, 0, '0007'), ('missing-account', 0, '9999')
+      ''',
+      [account.id, account.id],
     );
     await database.customStatement(
       "INSERT INTO ferux_vacations VALUES (?, '2026-04-04', '2026-04-06')",
@@ -166,9 +177,20 @@ void main() {
         .customSelect('SELECT * FROM ferux_accounts')
         .getSingle();
     expect(savedOptions.read<String>('account_id'), account.id);
-    expect(savedOptions.readNullable<String>('card_last_four'), isNull);
+    expect(savedOptions.readNullable<String>('card_last_four'), '0042');
     expect(savedOptions.read<int>('include_in_available'), 0);
     expect(savedOptions.read<int>('is_card'), 1);
+    final restoredCard = await AccountService.forTesting(database)
+        .getAccountById(account.id)
+        .first;
+    expect(restoredCard?.cardLastFour, '0042');
+    expect(restoredCard?.cardAliases, ['0007', '0123']);
+    expect(
+      await database
+          .customSelect('SELECT card_last_four FROM ferux_card_aliases')
+          .get(),
+      hasLength(2),
+    );
 
     final trip = await database
         .customSelect('SELECT * FROM ferux_vacations')
@@ -209,7 +231,7 @@ void main() {
     expect(await database.select(database.transactions).get(), original);
     expect(
       await database.customSelect('SELECT * FROM ferux_migrations').get(),
-      hasLength(4),
+      hasLength(5),
     );
   });
 

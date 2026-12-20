@@ -288,7 +288,7 @@ void main() {
       expect(await vacations.watchVacations().first, isEmpty);
       expect(
         await db.customSelect('SELECT version FROM ferux_migrations').get(),
-        hasLength(4),
+        hasLength(5),
       );
     },
   );
