@@ -5,6 +5,7 @@ import java.text.Normalizer
 internal object NotificationRedactor {
     private const val REDACTED = "[redacted]"
     private const val SAMPLE_DIGITS = "1234567890"
+    private const val WHITESPACE = """\p{Z}\u0009-\u000D\u001C-\u001F\u0085"""
 
     private val bankingWords = setOf(
         "account", "amount", "available", "balance", "card", "cash", "charge", "commission",
@@ -36,17 +37,19 @@ internal object NotificationRedactor {
     )
     private val letters = Regex("""\p{L}++""")
     private val standaloneCode = Regex("""\s*\p{N}(?:[\s-]?\p{N}){3,7}\s*""")
-    private val invisibleMarks = Regex("""[\p{Cf}\p{M}]++""")
+    private val invisibleMarks = Regex("""[\p{Cc}\p{Cf}\p{M}]++""")
     private val securityPhrases = Regex(
         """(?<!\p{L})(?:o[.\s_-]?t[.\s_-]?p|c[.\s_-]?v[.\s_-]?[vc]|p[.\s_-]?i[.\s_-]?n|""" +
             """sign[.\s_-]++in|one[\s-]++time|log[\s-]++in|never\s++share|do\s++not\s++share|""" +
             """3[\s-]*+d[\s-]*+s(?:ecure)?)(?!\p{L})""",
     )
 
-    private val chunks = Regex("""[\p{Zs}\t\r\n]++|[^\p{Zs}\t\r\n]++""")
+    private val whitespace = Regex("""[$WHITESPACE]++""")
+    private val chunks = Regex("""([$WHITESPACE]++)|[^$WHITESPACE]++""")
     private val domain = Regex("""\p{L}\p{N}*+[.。．｡]\p{L}{2,63}(?![\p{L}\p{N}])""")
     private val tokens = Regex(
-        """[xXхХ]{1,4}(?=\p{N})|[xXхХ]{2,4}(?![\p{L}\p{M}\p{N}])|[\p{L}\p{M}\p{N}]++|.""",
+        Regex.escape(REDACTED) +
+            """|[xXхХ]{1,4}(?=\p{N})|[xXхХ]{2,4}(?![\p{L}\p{M}\p{N}])|[\p{L}\p{M}\p{N}]++|.""",
         RegexOption.DOT_MATCHES_ALL,
     )
     private val digits = Regex("""\p{N}++""")
@@ -55,7 +58,9 @@ internal object NotificationRedactor {
     private val punctuation = "!()*+,-./:;=[]_–—−•●×₽\$€£¥₾₸֏₴₹"
 
     fun redact(fields: Map<String, String>, packageName: String = ""): Map<String, String>? {
-        if (fields.values.all { it.isBlank() } || fields.values.any(::isSensitive)) return null
+        if (fields.values.all { it.isEmpty() || whitespace.matches(it) } || fields.values.any(::isSensitive)) {
+            return null
+        }
         if (packageName == "ru.ozon.app.android" && isCarrotPromotion(fields)) return null
 
         return fields.mapValues { (_, text) -> mask(text) }
@@ -69,8 +74,8 @@ internal object NotificationRedactor {
     }
 
     fun isSensitive(text: String): Boolean {
-        val normalized = invisibleMarks.replace(Normalizer.normalize(text, Normalizer.Form.NFKC), "")
-            .lowercase()
+        val spaced = whitespace.replace(Normalizer.normalize(text, Normalizer.Form.NFKC), " ")
+        val normalized = invisibleMarks.replace(spaced, "").lowercase()
         if (standaloneCode.matches(normalized) || securityPhrases.containsMatchIn(normalized)) return true
 
         return letters.findAll(normalized).any { match ->
@@ -83,7 +88,7 @@ internal object NotificationRedactor {
         for (match in chunks.findAll(text)) {
             val chunk = match.value
             when {
-                chunk.first().isWhitespace() -> append(chunk)
+                match.groups[1] != null -> append(chunk)
                 isPrivateChunk(chunk) -> append(REDACTED)
                 else -> tokens.findAll(chunk).forEach { append(maskToken(it.value)) }
             }
@@ -95,6 +100,7 @@ internal object NotificationRedactor {
             domain.containsMatchIn(chunk)
 
     private fun maskToken(token: String): String = when {
+        token == REDACTED -> token
         digits.matches(token) -> buildString {
             // Choose digits by position so neither the original value nor its repetitions matter.
             repeat(token.codePointCount(0, token.length)) { append(SAMPLE_DIGITS[it % SAMPLE_DIGITS.length]) }

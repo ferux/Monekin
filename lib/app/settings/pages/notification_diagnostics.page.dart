@@ -259,12 +259,19 @@ class _NotificationDiagnosticsPageState
   ) sync* {
     final strings = Translations.of(context).ferux_diagnostics;
     final byId = {for (final sample in samples) sample.id: sample};
-    final grouped = samples.map((sample) => sample.pairedWith).nonNulls.toSet();
+    final pairs = <String, NotificationSample>{};
+    for (final sample in samples) {
+      final other = byId[sample.pairedWith];
+      if (sample.hasOriginal && other != null && other.hasOriginal) {
+        pairs[sample.id] = other;
+      }
+    }
+    final grouped = pairs.values.map((sample) => sample.id).toSet();
 
     for (final sample in samples) {
       if (grouped.contains(sample.id)) continue;
 
-      final other = byId[sample.pairedWith];
+      final other = pairs[sample.id];
       if (other == null) {
         yield _sampleTile(context, sample);
         continue;

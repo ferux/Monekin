@@ -42,6 +42,11 @@ internal class NotificationDiagnostics private constructor(private val context: 
     private val archive: Archive
         get() = loadedArchive ?: readArchive().also { loadedArchive = it }
 
+    init {
+        // Repair the archive on startup even if clipboard checks are disabled.
+        worker.post(expiry)
+    }
+
     fun snapshot(): Map<String, Any> {
         pruneExpired()
         val access = checkAccess()
@@ -351,37 +356,59 @@ internal class NotificationDiagnostics private constructor(private val context: 
         } catch (_: FileNotFoundException) {
             return Archive()
         } catch (_: JSONException) {
-            return Archive()
+            return Archive().also { writeArchive(it, verify = true) }
         }
 
-        return try {
-            val storedPackages = state.getJSONArray("selected")
-            val selected = List(storedPackages.length()) { storedPackages.getString(it) }.toSet()
-            val storedSamples = state.getJSONArray("samples")
-            val samples = List(minOf(storedSamples.length(), MAX_SAMPLES)) { index ->
-                val stored = storedSamples.getJSONObject(index)
-                val fields = stored.getJSONObject("fields")
-                Sample(
-                    id = stored.getString("id"),
-                    packageName = stored.getString("package"),
-                    time = stored.getLong("time"),
-                    fields = fields.keys().asSequence().associateWith(fields::getString),
-                    kind = stored.optString("kind", "").ifEmpty { null },
-                    pairedWith = stored.optString("pairedWith", "").ifEmpty { null },
-                )
+        val repair = state.optInt("maskingVersion") != MASKING_VERSION
+        val selected = state.optJSONArray("selected")?.let { packages ->
+            (0 until packages.length()).mapNotNull { packages.opt(it) as? String }.toSet()
+        }.orEmpty()
+        val samples = state.optJSONArray("samples")?.let { stored ->
+            (0 until minOf(stored.length(), MAX_SAMPLES)).mapNotNull { index ->
+                stored.optJSONObject(index)?.let { readSample(it, repair) }
             }
-            Archive(
-                state.getBoolean("enabled"), selected, samples,
-                clipboardEnabled = state.optBoolean("clipboardEnabled"),
-                lastClipTime = state.optLong("lastClipTime"),
-                textImport = TextImportOptions.read(state.optJSONArray("textFilters")),
-            )
-        } catch (_: JSONException) {
-            Archive()
+        }.orEmpty()
+        val next = Archive(
+            state.optBoolean("enabled"), selected, samples,
+            clipboardEnabled = state.optBoolean("clipboardEnabled"),
+            lastClipTime = state.optLong("lastClipTime"),
+            textImport = TextImportOptions.read(state.optJSONArray("textFilters")),
+        )
+        if (repair) writeArchive(next, verify = true)
+        return next
+    }
+
+    private fun readSample(stored: JSONObject, repair: Boolean): Sample? {
+        val id = stored.opt("id") as? String ?: return null
+        val packageName = stored.opt("package") as? String ?: return null
+        val time = stored.opt("time") as? Number ?: return null
+        val storedFields = stored.optJSONObject("fields") ?: return null
+
+        val fields = mutableMapOf<String, String>()
+        for (key in textFields) {
+            if (!storedFields.has(key)) continue
+            fields[key] = storedFields.opt(key) as? String ?: return null
         }
+        if (fields.isEmpty()) return null
+
+        val maskedFields = if (repair) {
+            NotificationRedactor.redact(fields, packageName) ?: return null
+        } else fields
+        return Sample(
+            id, packageName, time.toLong(), maskedFields,
+            kind = stored.opt("kind") as? String,
+            pairedWith = stored.opt("pairedWith") as? String,
+        )
     }
 
     private fun save(next: Archive) {
+        writeArchive(next)
+        loadedArchive = next
+        retainOriginals(next)
+        scheduleExpiry()
+    }
+
+    private fun writeArchive(next: Archive, verify: Boolean = false) {
         val samples = JSONArray()
         for (sample in next.samples) {
             samples.put(
@@ -395,6 +422,7 @@ internal class NotificationDiagnostics private constructor(private val context: 
             )
         }
         val data = JSONObject()
+            .put("maskingVersion", MASKING_VERSION)
             .put("enabled", next.enabled)
             .put("clipboardEnabled", next.clipboardEnabled)
             .put("lastClipTime", next.lastClipTime)
@@ -407,15 +435,17 @@ internal class NotificationDiagnostics private constructor(private val context: 
         val stream = file.startWrite()
         try {
             stream.write(data)
+            if (verify) stream.fd.sync()
             file.finishWrite(stream)
         } catch (error: IOException) {
             file.failWrite(stream)
             throw error
         }
 
-        loadedArchive = next
-        retainOriginals(next)
-        scheduleExpiry()
+        // AtomicFile.finishWrite can report rename failures only through Android's log.
+        if (verify && !file.readFully().contentEquals(data)) {
+            throw IOException("Could not verify notification diagnostics archive")
+        }
     }
 
     private fun retainOriginals(next: Archive) {
@@ -456,6 +486,7 @@ internal class NotificationDiagnostics private constructor(private val context: 
     )
 
     companion object {
+        private const val MASKING_VERSION = 1
         private const val MAX_SAMPLES = 50
         private const val MAX_FIELD_LENGTH = 2_048
         // Leave headroom for ClipboardManager's metadata and other Binder transactions.

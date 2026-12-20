@@ -258,6 +258,38 @@ void main() {
     expect(find.text(strings.copied_all(n: 3)), findsOneWidget);
   });
 
+  testWidgets('shows both legs separately as soon as either original is gone', (
+    tester,
+  ) async {
+    final strings = t.ferux_diagnostics;
+    await open(tester);
+    for (final (incoming, outgoing) in [
+      (true, false),
+      (false, true),
+      (false, false),
+    ]) {
+      state['samples'] = [
+        {
+          ...sample,
+          'id': 'in',
+          'kind': 'CARD_IN',
+          'pairedWith': 'out',
+          'hasOriginal': incoming,
+        },
+        {
+          ...sample,
+          'id': 'out',
+          'kind': 'SAVINGS_OUT',
+          'hasOriginal': outgoing,
+        },
+      ];
+      await sendChange(tester);
+      await scrollTo(tester, find.text(strings.card_in));
+      expect(find.text(strings.internal_transfer), findsNothing);
+      expect(find.text(strings.savings_out), findsOneWidget);
+    }
+  });
+
   testWidgets('reports when the last sample expires before copying', (
     tester,
   ) async {

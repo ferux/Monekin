@@ -95,10 +95,7 @@ internal object YandexPayParser {
         cardLastFour: String? = null,
         quotedName: String? = null,
     ): Payment? {
-        val parts = amount.filterNot(Char::isWhitespace).split('.', ',')
-        val kopecks = parts.getOrElse(1) { "" }.padEnd(2, '0')
-        val amountMinor = (parts[0] + kopecks).toLongOrNull() ?: return null
-        if (amountMinor <= 0) return null
+        val amountMinor = PurchaseMessageParser.amountMinor(amount) ?: return null
 
         val savingsName = quotedName?.drop(1)?.dropLast(1)?.trim()
         if (savingsName != null && savingsName.isEmpty()) return null

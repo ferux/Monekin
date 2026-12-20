@@ -34,6 +34,34 @@ class NotificationRedactorTest {
     }
 
     @Test
+    fun masksEachNonWhitespaceRunAfterUnicodeSeparators() {
+        val separators = listOf("\u2028", "\u2029", "\u0085", "\u000B", "\u000C", "\u001C", "\u2003", "\u202F")
+        for (separator in separators) {
+            assertEquals(
+                "Карта $separator••••1234. Оплата $separator[redacted] 123.12 RUB",
+                redactText("Карта $separator••••9876. Оплата ${separator}Meridian 583.06 RUB"),
+            )
+        }
+    }
+
+    @Test
+    fun remasksLegacyFieldsAndKeepsExistingMarkersAndFormatting() {
+        val legacy = mapOf(
+            "android.title" to "Карта \u2028••••9876",
+            "android.text" to "Оплата 87,90 ₽. [redacted].[redacted]\nБаланс \u2029831.05RUB",
+            "android.bigText" to "Карта\u0000••••9876\u200BMeridian",
+        )
+        val masked = mapOf(
+            "android.title" to "Карта \u2028••••1234",
+            "android.text" to "Оплата 12,12 ₽. [redacted].[redacted]\nБаланс \u2029123.12RUB",
+            "android.bigText" to "Карта[redacted]••••1234[redacted][redacted]",
+        )
+
+        assertEquals(masked, NotificationRedactor.redact(legacy))
+        assertEquals(masked, NotificationRedactor.redact(masked))
+    }
+
+    @Test
     fun hidesPrivateWordsAndIdentifiersEvenWhenTheyContainKnownLabels() {
         assertEquals(
             "Transfer to [redacted] [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]",
@@ -52,6 +80,9 @@ class NotificationRedactorTest {
             "Your verification code is 983476",
             "Use O.T.P 983476",
             "Pass\u200Bword reset",
+            "Pass\u0000word reset",
+            "Sign\u2029in",
+            "432\u0085987",
             "Confirm sign-in",
             "Реквизиты для входа",
             "Подтвердите оплату в приложении",
@@ -97,6 +128,7 @@ class NotificationRedactorTest {
     fun dropsBlankNotifications() {
         assertNull(NotificationRedactor.redact(emptyMap()))
         assertNull(NotificationRedactor.redact(mapOf("android.title" to " \t\n")))
+        assertNull(NotificationRedactor.redact(mapOf("android.title" to "\u2028\u2029\u0085")))
     }
 
     private fun redactText(text: String): String? =
