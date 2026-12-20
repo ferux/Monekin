@@ -43,11 +43,19 @@ import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
+typedef ExpensePrefill = ({
+  Account account,
+  double amount,
+  Currency currency,
+  String? merchant,
+});
+
 class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
     MoneyTransaction? transactionToEdit,
     Account? fromAccount,
+    this.expensePrefill,
     Account? toAccount,
     Debt? linkedDebt,
     SecurityInDB? security,
@@ -69,6 +77,7 @@ class TransactionFormController extends ChangeNotifier {
   final TransactionType? _mode;
   final MoneyTransaction? _transactionToEdit;
   final Account? _prefillFromAccount;
+  final ExpensePrefill? expensePrefill;
   final Account? _prefillToAccount;
   final Debt? _linkedDebt;
 
@@ -726,11 +735,30 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   Future<void> _initializeFormValues() async {
+    final prefill = expensePrefill;
+    if (prefill != null) {
+      fromAccount = prefill.account;
+      titleController.text = prefill.merchant ?? '';
+      if (prefill.currency.code == prefill.account.currencyId) {
+        transactionValue = prefill.amount;
+        syncAmountFieldFromTransactionValue();
+      } else {
+        purchaseCurrency = prefill.currency;
+        purchaseAmountController.text = _plainNumber(prefill.amount);
+      }
+    }
+
     if (_linkedDebt == null) {
       // Capture entry time once, even when the receipt is backdated.
       _formTags.vacationTag = await VacationService.instance
           .watchActiveTag(DateTime.now())
           .first;
+    }
+
+    // Imported purchases start with today's date and require a fresh category.
+    if (prefill != null) {
+      _safeNotify();
+      return;
     }
 
     final settings = await DefaultTransactionValuesService.instance

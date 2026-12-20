@@ -16,6 +16,7 @@ class TransactionFormPage extends StatefulWidget {
     super.key,
     this.mode,
     this.fromAccount,
+    this.expensePrefill,
     this.toAccount,
     this.transactionToEdit,
     this.linkedDebt,
@@ -26,6 +27,7 @@ class TransactionFormPage extends StatefulWidget {
   final TransactionType? mode;
   final MoneyTransaction? transactionToEdit;
   final Account? fromAccount;
+  final ExpensePrefill? expensePrefill;
   final Account? toAccount;
   final Debt? linkedDebt;
 
@@ -48,6 +50,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
       mode: widget.mode,
       transactionToEdit: widget.transactionToEdit,
       fromAccount: widget.fromAccount,
+      expensePrefill: widget.expensePrefill,
       toAccount: widget.toAccount,
       linkedDebt: widget.linkedDebt,
       security: widget.security,
@@ -76,6 +79,11 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
 
     await c.waitForFormDefaults();
     if (!mounted) return;
+
+    if (widget.expensePrefill != null) {
+      if (!SideDrawerScope.of(context)) await c.selectCategory(context);
+      return;
+    }
 
     if (c.usesDualLegAmountLayout) {
       c.openDualLegTopAmountSelector(

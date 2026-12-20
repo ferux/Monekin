@@ -19,6 +19,7 @@ import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/models/account/account.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
@@ -695,6 +696,34 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
   });
+
+  test(
+    'an imported purchase needs a category and respects the account currency',
+    () async {
+      final account = (await AccountService.instance
+          .getAccountById('refresh-account')
+          .first)!;
+      for (final code in ['EUR', 'RUB']) {
+        final form = TransactionFormController(
+          mode: TransactionType.expense,
+          expensePrefill: (
+            account: account,
+            amount: 163.42,
+            currency: Currency(name: code, code: code, symbol: code),
+            merchant: 'Example shop',
+          ),
+        )..initialize();
+        addTearDown(form.dispose);
+        await form.waitForFormDefaults();
+        expect(form.fromAccount?.id, account.id);
+        expect(form.titleController.text, 'Example shop');
+        expect(form.selectedCategory, isNull);
+        expect(form.transactionValue, code == 'EUR' ? 163.42 : 0);
+        expect(form.purchaseAmount, code == 'RUB' ? 163.42 : null);
+        expect(form.purchaseCurrency?.code, code == 'RUB' ? 'RUB' : null);
+      }
+    },
+  );
 
   test(
     'a vacation follows entry time and only tags new one-time expenses',

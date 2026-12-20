@@ -9,6 +9,8 @@ import 'package:monekin/app/app_lock/app_lock_gate.dart';
 import 'package:monekin/app/layout/page_switcher.dart';
 import 'package:monekin/app/layout/widgets/app_navigation_sidebar.dart';
 import 'package:monekin/app/layout/window_bar.dart';
+import 'package:monekin/app/transactions/form/purchase_banner.dart';
+import 'package:monekin/app/transactions/form/text_import_prompt.dart';
 import 'package:monekin/app/onboarding/intro.page.dart';
 import 'package:monekin/core/database/backup/auto_backup_service.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
@@ -289,6 +291,10 @@ class MaterialAppContainer extends StatelessWidget {
                   children: [
                     InitialPageRouteNavigator(introSeen: introSeen),
                     GlobalSnackbar(key: globalSnackbarKey),
+                    PurchaseBannerHost(
+                      key: purchaseBannerKey,
+                      onAdd: openImportedExpense,
+                    ),
                   ],
                 );
 
