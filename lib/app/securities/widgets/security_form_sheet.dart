@@ -19,6 +19,7 @@ import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:monekin/core/services/market_data/market_data_service.dart';
+import 'package:monekin/core/services/market_data/stock_exchange.dart';
 import 'package:monekin/core/utils/text_field_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
@@ -31,9 +32,11 @@ Future<SecurityInDB?> showSecurityFormSheet(
   BuildContext context, {
   SecurityInDB? securityToEdit,
   bool openClassification = false,
+  MarketDataService? marketData,
 }) {
   return RouteUtils.showResponsiveForm<SecurityInDB>(
     _SecurityFormPage(
+      marketData: marketData ?? MarketDataService.instance,
       securityToEdit: securityToEdit,
       initialTab: openClassification
           ? _FormTab.classification
@@ -93,9 +96,14 @@ String _plainNumber(double value) {
 }
 
 class _SecurityFormPage extends StatefulWidget {
-  const _SecurityFormPage({this.securityToEdit, required this.initialTab});
+  const _SecurityFormPage({
+    this.securityToEdit,
+    required this.initialTab,
+    required this.marketData,
+  });
 
   final SecurityInDB? securityToEdit;
+  final MarketDataService marketData;
   final _FormTab initialTab;
 
   @override
@@ -132,6 +140,12 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
 
   // --- Online lookup (creation only) ---
   Timer? _searchDebounce;
+  StockExchange _exchange = StockExchange.all;
+  bool _searchByTicker = false;
+  int _revision = 0;
+  bool _noResults = false;
+  bool _manualPriceNeeded = false;
+  String? _filledPrice;
   List<MarketSearchResult> _onlineResults = const [];
   bool _onlineSearching = false;
   bool _onlineLoadingQuote = false;
@@ -151,7 +165,9 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
         : CurrencyService.instance.ensureAndGetPreferredCurrency();
 
     currencyStream.first.then((value) {
-      if (mounted) setState(() => _currency = value);
+      if (mounted && _currency == null && !_onlineLoadingQuote) {
+        setState(() => _currency = value);
+      }
     });
 
     // Classification is only editable while editing an existing security.
@@ -234,47 +250,59 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
     return result;
   }
 
-  void _onNameChanged(String value) {
+  void _search(String value, {required bool byTicker}) {
     _searchDebounce?.cancel();
+    final revision = ++_revision;
     final query = value.trim();
-
-    if (query.length < 2) {
-      if (_onlineResults.isNotEmpty || _onlineSearching) {
-        setState(() {
-          _onlineResults = const [];
-          _onlineSearching = false;
-        });
+    final ready = query.length >= (byTicker ? 1 : 2);
+    setState(() {
+      _searchByTicker = byTicker;
+      _onlineResults = const [];
+      _onlineSearching = ready;
+      _onlineLoadingQuote = false;
+      _manualPriceNeeded = false;
+      _noResults = false;
+      if (byTicker) {
+        _pendingOnlineClassification = const [];
+        if (_filledPrice == _priceController.text) _priceController.clear();
+        _filledPrice = null;
       }
-      return;
-    }
-
-    setState(() => _onlineSearching = true);
+    });
+    if (!ready) return;
     _searchDebounce = Timer(
       const Duration(milliseconds: 350),
-      () => _runOnlineSearch(query),
+      () => _runOnlineSearch(query, revision),
     );
   }
 
-  Future<void> _runOnlineSearch(String query) async {
-    final results = await MarketDataService.instance.search(query);
-    if (!mounted) return;
+  Future<void> _runOnlineSearch(String query, int revision) async {
+    await for (final results in widget.marketData.search(
+      query,
+      exchange: _exchange,
+    )) {
+      if (!mounted || revision != _revision) return;
+      setState(() => _onlineResults = results);
+    }
 
-    // Drop stale results if the user kept typing.
-    if (_nameController.text.trim() != query) return;
-
+    if (!mounted || revision != _revision) return;
     setState(() {
-      _onlineResults = results;
       _onlineSearching = false;
+      _noResults = _onlineResults.isEmpty;
     });
   }
 
   Future<void> _selectOnlineResult(MarketSearchResult result) async {
     _searchDebounce?.cancel();
+    final revision = ++_revision;
     FocusScope.of(context).unfocus();
 
     setState(() {
       _nameController.text = result.name;
       _tickerController.text = result.symbol;
+      _priceController.clear();
+      _filledPrice = null;
+      _manualPriceNeeded = false;
+      _noResults = false;
       _type = MarketDataService.securityTypeFor(result.quoteType);
       _pendingOnlineClassification = MarketDataService.classificationFor(
         result,
@@ -284,22 +312,25 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
       _onlineLoadingQuote = true;
     });
 
-    final quote = await MarketDataService.instance.getQuote(result.symbol);
-    if (!mounted) return;
+    final quote = await widget.marketData.getQuote(result.symbol);
+    if (!mounted || revision != _revision) return;
+    final code = quote?.currencyCode ?? result.currencyCode;
+    final currency = code == null
+        ? null
+        : await CurrencyService.instance.getCurrencyByCode(code).first;
+    if (!mounted || revision != _revision) return;
 
-    if (quote?.price != null) {
-      _priceController.text = quote!.price!.toString();
-    }
-    if (quote?.currencyCode != null) {
-      final currency = await CurrencyService.instance
-          .getCurrencyByCode(quote!.currencyCode!)
-          .first;
-      if (mounted && currency != null) {
-        setState(() => _currency = currency);
+    setState(() {
+      _onlineLoadingQuote = false;
+      if (_priceController.text.isNotEmpty) return;
+      if (currency != null) _currency = currency;
+      final price = quote?.price;
+      _manualPriceNeeded = price == null || currency == null;
+      if (price != null && currency != null) {
+        _filledPrice = _plainNumber(price);
+        _priceController.text = _filledPrice!;
       }
-    }
-
-    if (mounted) setState(() => _onlineLoadingQuote = false);
+    });
   }
 
   /// Persists the taxonomy guesses gathered from the online pick, skipping any
@@ -330,6 +361,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
   Future<void> _submit() async {
     final t = Translations.of(context);
 
+    if (!_isEditing && _formKey.currentState?.validate() != true) return;
     final name = _nameController.text.trim();
     if (name.isEmpty) {
       setState(() => _tab = _FormTab.general);
@@ -445,7 +477,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
         PersistentFooterButton(
           child: FilledButton.icon(
             style: getMediumButtonStyle(context),
-            onPressed: _saving ? null : _submit,
+            onPressed: _saving || _onlineLoadingQuote ? null : _submit,
             icon: const Icon(Icons.save),
             label: Text(t.ui_actions.save),
           ),
@@ -511,37 +543,87 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
 
   Widget _buildGeneralTab() {
     final t = Translations.of(context);
+    final markets = t.ferux_markets;
+    final busy = _onlineSearching || _onlineLoadingQuote;
+    const spinner = Padding(
+      padding: EdgeInsets.all(12),
+      child: SizedBox.square(
+        dimension: 18,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      ),
+    );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (!_isEditing) ...[
+          DropdownButtonFormField<StockExchange>(
+            initialValue: _exchange,
+            isExpanded: true,
+            menuMaxHeight: 420,
+            decoration: InputDecoration(
+              labelText: markets.exchange,
+              prefixIcon: const Icon(Icons.public_rounded),
+            ),
+            items: [
+              for (final venue in StockExchange.values)
+                DropdownMenuItem(
+                  value: venue,
+                  child: Text(
+                    markets.venues[venue.name.toLowerCase()]!,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: (venue) {
+              if (venue == null || venue == _exchange) return;
+              _exchange = venue;
+              _search(
+                _searchByTicker ? _tickerController.text : _nameController.text,
+                byTicker: _searchByTicker,
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+        ],
         TextFormField(
           controller: _nameController,
           decoration: InputDecoration(
             labelText: '${t.assets.holdings.security_name} *',
-            suffixIcon: (_onlineSearching || _onlineLoadingQuote)
-                ? const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                : null,
+            hintText: _isEditing ? null : markets.hint,
+            suffixIcon: busy && !_searchByTicker ? spinner : null,
           ),
           validator: (v) => fieldValidator(v, isRequired: true),
           autovalidateMode: AutovalidateMode.onUserInteraction,
-          onChanged: _isEditing ? null : _onNameChanged,
+          onChanged: _isEditing
+              ? null
+              : (value) => _search(value, byTicker: false),
         ),
-        if (!_isEditing) _buildOnlineSearchArea(),
+        if (!_isEditing && !_searchByTicker) _buildOnlineSearchArea(),
         const SizedBox(height: 12),
         TextFormField(
           controller: _tickerController,
-          decoration: InputDecoration(labelText: t.assets.holdings.ticker),
+          decoration: InputDecoration(
+            labelText: t.assets.holdings.ticker,
+            suffixIcon: busy && _searchByTicker ? spinner : null,
+          ),
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: _isEditing
+              ? null
+              : (value) => _search(value, byTicker: true),
         ),
+        if (!_isEditing && _searchByTicker) _buildOnlineSearchArea(),
         const SizedBox(height: 12),
+        if (_manualPriceNeeded)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              markets.manual_price,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
         // The current price is only asked for on creation; while editing it is
         // changed from the price-history section, so we only expose the
         // currency here.
@@ -559,7 +641,13 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
             amountLabel: t.assets.holdings.current_price,
             isRequired: true,
             onCurrencySelected: (newCurrency) {
-              setState(() => _currency = newCurrency);
+              setState(() {
+                if (_onlineLoadingQuote) {
+                  _revision++;
+                  _onlineLoadingQuote = false;
+                }
+                _currency = newCurrency;
+              });
             },
           ),
         const SizedBox(height: 12),
@@ -577,9 +665,19 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
     );
   }
 
-  /// The live online results shown under the name field while creating.
+  /// Suggestions follow whichever field is being edited.
   Widget _buildOnlineSearchArea() {
     final theme = Theme.of(context);
+
+    if (_noResults) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          Translations.of(context).ferux_markets.no_results,
+          style: theme.textTheme.bodySmall,
+        ),
+      );
+    }
 
     if (_onlineResults.isEmpty) return const SizedBox.shrink();
 
@@ -601,7 +699,8 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
             final r = _onlineResults[index];
             final subtitleParts = [
               r.symbol,
-              if (r.exchangeName != null) r.exchangeName!,
+              ?(r.exchangeName ?? r.exchange),
+              ?r.currencyCode,
             ];
 
             return ListTile(

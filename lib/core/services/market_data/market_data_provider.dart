@@ -6,6 +6,7 @@ class MarketSearchResult {
     required this.quoteType,
     this.exchange,
     this.exchangeName,
+    this.currencyCode,
     this.sector,
     this.industry,
   });
@@ -20,6 +21,7 @@ class MarketSearchResult {
   /// Provider exchange code (`NMS`, `GER`...), used for region classification.
   final String? exchange;
   final String? exchangeName;
+  final String? currencyCode;
   final String? sector;
   final String? industry;
 }

@@ -1,4 +1,35 @@
 {
+  "FERUX_MARKETS": {
+    "exchange": "Stock exchange",
+    "hint": "Name, ticker or MOEX ISIN",
+    "no_results": "No online matches. Try another exchange or enter the details manually.",
+    "manual_price": "No recent quote in a supported currency. Check the currency and enter a price.",
+    "venues(map)": {
+      "all": "All exchanges",
+      "moex": "Moscow · MOEX",
+      "nasdaq": "USA · Nasdaq",
+      "nyse": "USA · NYSE, Arca & American",
+      "london": "London · LSE",
+      "xetra": "Germany · Xetra",
+      "frankfurt": "Frankfurt",
+      "paris": "Paris · Euronext",
+      "amsterdam": "Amsterdam · Euronext",
+      "milan": "Milan · Borsa Italiana",
+      "madrid": "Madrid · BME",
+      "zurich": "Zurich · SIX",
+      "stockholm": "Stockholm",
+      "copenhagen": "Copenhagen",
+      "warsaw": "Warsaw · GPW",
+      "tokyo": "Tokyo · TSE",
+      "hongkong": "Hong Kong · HKEX",
+      "shanghai": "Shanghai · SSE",
+      "shenzhen": "Shenzhen · SZSE",
+      "korea": "South Korea · KOSPI",
+      "taiwan": "Taiwan · TWSE",
+      "india": "India · NSE",
+      "singapore": "Singapore · SGX"
+    }
+  },
   "FERUX_ACCOUNTS": {
     "card": "Card",
     "card_description": "A money account with an optional searchable card ending",
