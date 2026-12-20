@@ -19,7 +19,7 @@ import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:monekin/core/services/market_data/market_data_service.dart';
-import 'package:monekin/core/services/market_data/stock_exchange.dart';
+import 'package:monekin/core/services/market_data/stock_exchange.enum.dart';
 import 'package:monekin/core/utils/text_field_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
@@ -145,6 +145,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
   int _revision = 0;
   bool _noResults = false;
   bool _manualPriceNeeded = false;
+  bool _currencySelectedManually = false;
   String? _filledPrice;
   List<MarketSearchResult> _onlineResults = const [];
   bool _onlineSearching = false;
@@ -158,6 +159,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
   @override
   void initState() {
     super.initState();
+    _priceController.addListener(_forgetEditedQuote);
 
     final currencyCode = widget.securityToEdit?.currencyId;
     final currencyStream = currencyCode != null
@@ -165,7 +167,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
         : CurrencyService.instance.ensureAndGetPreferredCurrency();
 
     currencyStream.first.then((value) {
-      if (mounted && _currency == null && !_onlineLoadingQuote) {
+      if (mounted && _currency == null) {
         setState(() => _currency = value);
       }
     });
@@ -187,6 +189,21 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
       }
     }
     super.dispose();
+  }
+
+  void _forgetEditedQuote() {
+    if (_filledPrice != _priceController.text) _filledPrice = null;
+  }
+
+  void _selectCurrency(Currency currency) {
+    setState(() {
+      _currencySelectedManually = true;
+      if (_filledPrice != null && _currency?.code != currency.code) {
+        _priceController.clear();
+        _manualPriceNeeded = true;
+      }
+      _currency = currency;
+    });
   }
 
   Future<void> _loadTaxonomies() async {
@@ -264,8 +281,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
       _noResults = false;
       if (byTicker) {
         _pendingOnlineClassification = const [];
-        if (_filledPrice == _priceController.text) _priceController.clear();
-        _filledPrice = null;
+        if (_filledPrice != null) _priceController.clear();
       }
     });
     if (!ready) return;
@@ -299,8 +315,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
     setState(() {
       _nameController.text = result.name;
       _tickerController.text = result.symbol;
-      _priceController.clear();
-      _filledPrice = null;
+      if (_filledPrice != null) _priceController.clear();
       _manualPriceNeeded = false;
       _noResults = false;
       _type = MarketDataService.securityTypeFor(result.quoteType);
@@ -322,14 +337,19 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
 
     setState(() {
       _onlineLoadingQuote = false;
+      if (!_currencySelectedManually && currency != null) _currency = currency;
       if (_priceController.text.isNotEmpty) return;
-      if (currency != null) _currency = currency;
+
       final price = quote?.price;
-      _manualPriceNeeded = price == null || currency == null;
-      if (price != null && currency != null) {
-        _filledPrice = _plainNumber(price);
-        _priceController.text = _filledPrice!;
+      if (price == null ||
+          _currency == null ||
+          quote?.currencyCode != _currency?.code) {
+        _manualPriceNeeded = true;
+        return;
       }
+
+      _filledPrice = _plainNumber(price);
+      _priceController.text = _filledPrice!;
     });
   }
 
@@ -640,15 +660,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
             currency: _currency,
             amountLabel: t.assets.holdings.current_price,
             isRequired: true,
-            onCurrencySelected: (newCurrency) {
-              setState(() {
-                if (_onlineLoadingQuote) {
-                  _revision++;
-                  _onlineLoadingQuote = false;
-                }
-                _currency = newCurrency;
-              });
-            },
+            onCurrencySelected: _selectCurrency,
           ),
         const SizedBox(height: 12),
         TextFormField(

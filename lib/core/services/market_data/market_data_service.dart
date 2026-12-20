@@ -2,7 +2,7 @@ import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:monekin/core/services/market_data/moex_client.dart';
 import 'package:monekin/core/services/market_data/moex_provider.dart';
-import 'package:monekin/core/services/market_data/stock_exchange.dart';
+import 'package:monekin/core/services/market_data/stock_exchange.enum.dart';
 import 'package:monekin/core/services/market_data/yahoo_finance_provider.dart';
 
 /// A single, 100%-weight taxonomy assignment guessed from online data.

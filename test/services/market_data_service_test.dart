@@ -7,7 +7,7 @@ import 'package:http/testing.dart';
 import 'package:monekin/core/services/market_data/market_data_service.dart';
 import 'package:monekin/core/services/market_data/moex_client.dart';
 import 'package:monekin/core/services/market_data/moex_provider.dart';
-import 'package:monekin/core/services/market_data/stock_exchange.dart';
+import 'package:monekin/core/services/market_data/stock_exchange.enum.dart';
 import 'package:monekin/core/services/market_data/yahoo_finance_provider.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 

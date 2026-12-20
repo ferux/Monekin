@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:json_annotation/json_annotation.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
+
+part 'yahoo_finance_provider.g.dart';
 
 /// [MarketDataProvider] backed by Yahoo Finance's public JSON endpoints. No API
 /// key is required.
@@ -50,15 +53,12 @@ class YahooFinanceProvider implements MarketDataProvider {
     );
 
     final json = await _requestJson(uri);
-    final quotes = json?['quotes'];
-    if (quotes is! List) return const [];
+    if (json == null) return const [];
 
     final results = <MarketSearchResult>[];
-    for (final raw in quotes) {
-      if (raw is! Map<String, dynamic>) continue;
-
-      final symbol = _text(raw['symbol']);
-      final quoteType = _text(raw['quoteType']);
+    for (final row in _SearchResponse.fromJson(json).quotes) {
+      final symbol = row.symbol;
+      final quoteType = row.quoteType;
       if (symbol == null ||
           quoteType == null ||
           !_supportedTypes.contains(quoteType)) {
@@ -68,13 +68,13 @@ class YahooFinanceProvider implements MarketDataProvider {
       results.add(
         MarketSearchResult(
           symbol: symbol,
-          name: _text(raw['longname']) ?? _text(raw['shortname']) ?? symbol,
+          name: row.longName ?? row.shortName ?? symbol,
           quoteType: quoteType,
-          exchange: _text(raw['exchange']),
-          exchangeName: _text(raw['exchDisp']),
-          sector: _text(raw['sector']),
-          industry: _text(raw['industry']),
-          currencyCode: _currencyCode(raw['currency']),
+          exchange: row.exchange,
+          exchangeName: row.exchangeName,
+          sector: row.sector,
+          industry: row.industry,
+          currencyCode: _currencyCode(row.currency),
         ),
       );
       if (results.length == limit) break;
@@ -85,19 +85,22 @@ class YahooFinanceProvider implements MarketDataProvider {
   /// Looks up an exact ticker that may be missing from the search index.
   Future<MarketSearchResult?> lookupSymbol(String symbol) async {
     final meta = await _chartMeta(symbol.trim());
-    if (meta == null) return null;
+    final ticker = meta?.symbol;
+    final quoteType = meta?.instrumentType;
+    if (meta == null ||
+        ticker == null ||
+        quoteType == null ||
+        !_supportedTypes.contains(quoteType)) {
+      return null;
+    }
 
-    final quoteType = _text(meta['instrumentType']);
-    if (quoteType == null || !_supportedTypes.contains(quoteType)) return null;
-
-    final ticker = meta['symbol'] as String;
     return MarketSearchResult(
       symbol: ticker,
-      name: _text(meta['longName']) ?? _text(meta['shortName']) ?? ticker,
+      name: meta.longName ?? meta.shortName ?? ticker,
       quoteType: quoteType,
-      exchange: _text(meta['exchangeName']),
-      exchangeName: _text(meta['fullExchangeName']),
-      currencyCode: _currencyCode(meta['currency']),
+      exchange: meta.exchangeName,
+      exchangeName: meta.fullExchangeName,
+      currencyCode: _currencyCode(meta.currency),
     );
   }
 
@@ -107,13 +110,13 @@ class YahooFinanceProvider implements MarketDataProvider {
     final meta = await _chartMeta(ticker);
     if (meta == null) return null;
 
-    final rawCurrency = _text(meta['currency']);
-    final timestamp = meta['regularMarketTime'];
-    final price = meta['regularMarketPrice'];
+    final rawCurrency = meta.currency;
+    final timestamp = meta.regularMarketTime;
+    final price = meta.regularMarketPrice;
     if (rawCurrency == null ||
-        timestamp is! int ||
+        timestamp == null ||
         !_isRecent(timestamp) ||
-        price is! num ||
+        price == null ||
         !price.isFinite ||
         price <= 0) {
       return null;
@@ -131,7 +134,7 @@ class YahooFinanceProvider implements MarketDataProvider {
     );
   }
 
-  Future<Map<String, dynamic>?> _chartMeta(String symbol) async {
+  Future<_ChartMeta?> _chartMeta(String symbol) async {
     if (symbol.isEmpty) return null;
 
     final uri = Uri.parse(
@@ -139,21 +142,13 @@ class YahooFinanceProvider implements MarketDataProvider {
     ).replace(queryParameters: {'range': '1d', 'interval': '1d'});
 
     final json = await _requestJson(uri);
-    final chart = json?['chart'];
-    if (chart is! Map<String, dynamic> || chart['error'] != null) return null;
+    if (json == null) return null;
 
-    final results = chart['result'];
-    if (results is! List || results.isEmpty) return null;
-    final result = results.first;
-    if (result is! Map<String, dynamic>) return null;
+    final chart = _ChartResponse.fromJson(json).chart;
+    if (chart == null || chart.error != null) return null;
 
-    final meta = result['meta'];
-    if (meta is! Map<String, dynamic>) return null;
-    final ticker = meta['symbol'];
-    if (ticker is! String || ticker.toUpperCase() != symbol.toUpperCase()) {
-      return null;
-    }
-    return meta;
+    final meta = chart.firstResult?.meta;
+    return meta?.symbol?.toUpperCase() == symbol.toUpperCase() ? meta : null;
   }
 
   Future<Map<String, dynamic>?> _requestJson(Uri uri) async {
@@ -175,19 +170,11 @@ class YahooFinanceProvider implements MarketDataProvider {
         timestamp >= now - _maxQuoteAge.inSeconds;
   }
 
-  static String? _text(Object? value) {
-    if (value is! String) return null;
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? null : trimmed;
-  }
-
   static bool _isPence(String currency) =>
       currency == 'GBp' || currency == 'GBX';
 
-  static String? _currencyCode(Object? raw) {
-    final currency = _text(raw);
-    return currency != null && _isPence(currency) ? 'GBP' : currency;
-  }
+  static String? _currencyCode(String? currency) =>
+      currency != null && _isPence(currency) ? 'GBP' : currency;
 
   static double _pounds(num price) {
     // Apply the factor before parsing the decimal as a double.
@@ -218,3 +205,150 @@ class YahooFinanceProvider implements MarketDataProvider {
     throw UnimplementedError('Price-history backfill is not implemented yet');
   }
 }
+
+@JsonSerializable(createToJson: false)
+class _SearchResponse {
+  const _SearchResponse(this.quotes);
+
+  factory _SearchResponse.fromJson(Map<String, dynamic> json) =>
+      _$SearchResponseFromJson(json);
+
+  @JsonKey(fromJson: _readSearchQuotes)
+  final List<_SearchQuote> quotes;
+}
+
+@JsonSerializable(createToJson: false)
+class _SearchQuote {
+  const _SearchQuote({
+    this.symbol,
+    this.quoteType,
+    this.longName,
+    this.shortName,
+    this.exchange,
+    this.exchangeName,
+    this.sector,
+    this.industry,
+    this.currency,
+  });
+
+  factory _SearchQuote.fromJson(Map<String, dynamic> json) =>
+      _$SearchQuoteFromJson(json);
+
+  @JsonKey(fromJson: _trimmedText)
+  final String? symbol;
+  @JsonKey(fromJson: _trimmedText)
+  final String? quoteType;
+  @JsonKey(name: 'longname', fromJson: _trimmedText)
+  final String? longName;
+  @JsonKey(name: 'shortname', fromJson: _trimmedText)
+  final String? shortName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? exchange;
+  @JsonKey(name: 'exchDisp', fromJson: _trimmedText)
+  final String? exchangeName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? sector;
+  @JsonKey(fromJson: _trimmedText)
+  final String? industry;
+  @JsonKey(fromJson: _trimmedText)
+  final String? currency;
+}
+
+@JsonSerializable(createToJson: false)
+class _ChartResponse {
+  const _ChartResponse(this.chart);
+
+  factory _ChartResponse.fromJson(Map<String, dynamic> json) =>
+      _$ChartResponseFromJson(json);
+
+  @JsonKey(fromJson: _readChart)
+  final _Chart? chart;
+}
+
+@JsonSerializable(createToJson: false)
+class _Chart {
+  const _Chart({this.error, this.firstResult});
+
+  factory _Chart.fromJson(Map<String, dynamic> json) => _$ChartFromJson(json);
+
+  final Object? error;
+  @JsonKey(name: 'result', fromJson: _readFirstChartResult)
+  final _ChartResult? firstResult;
+}
+
+@JsonSerializable(createToJson: false)
+class _ChartResult {
+  const _ChartResult(this.meta);
+
+  factory _ChartResult.fromJson(Map<String, dynamic> json) =>
+      _$ChartResultFromJson(json);
+
+  @JsonKey(fromJson: _readChartMeta)
+  final _ChartMeta? meta;
+}
+
+@JsonSerializable(createToJson: false)
+class _ChartMeta {
+  const _ChartMeta({
+    this.symbol,
+    this.instrumentType,
+    this.longName,
+    this.shortName,
+    this.exchangeName,
+    this.fullExchangeName,
+    this.currency,
+    this.regularMarketTime,
+    this.regularMarketPrice,
+  });
+
+  factory _ChartMeta.fromJson(Map<String, dynamic> json) =>
+      _$ChartMetaFromJson(json);
+
+  @JsonKey(fromJson: _rawText)
+  final String? symbol;
+  @JsonKey(fromJson: _trimmedText)
+  final String? instrumentType;
+  @JsonKey(fromJson: _trimmedText)
+  final String? longName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? shortName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? exchangeName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? fullExchangeName;
+  @JsonKey(fromJson: _trimmedText)
+  final String? currency;
+  @JsonKey(fromJson: _integer)
+  final int? regularMarketTime;
+  @JsonKey(fromJson: _number)
+  final num? regularMarketPrice;
+}
+
+List<_SearchQuote> _readSearchQuotes(Object? value) => value is List
+    ? value
+          .whereType<Map<String, dynamic>>()
+          .map(_SearchQuote.fromJson)
+          .toList()
+    : const [];
+
+_Chart? _readChart(Object? value) =>
+    value is Map<String, dynamic> ? _Chart.fromJson(value) : null;
+
+_ChartResult? _readFirstChartResult(Object? value) {
+  final first = value is List ? value.firstOrNull : null;
+  return first is Map<String, dynamic> ? _ChartResult.fromJson(first) : null;
+}
+
+_ChartMeta? _readChartMeta(Object? value) =>
+    value is Map<String, dynamic> ? _ChartMeta.fromJson(value) : null;
+
+String? _rawText(Object? value) => value is String ? value : null;
+
+String? _trimmedText(Object? value) {
+  final text = _rawText(value)?.trim();
+  return text != null && text.isNotEmpty ? text : null;
+}
+
+int? _integer(Object? value) => value is int ? value : null;
+
+num? _number(Object? value) => value is num ? value : null;

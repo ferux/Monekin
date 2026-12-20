@@ -132,6 +132,47 @@ void main() {
     }
   });
 
+  test('binds ISS rows to returned columns and skips malformed rows', () async {
+    final provider = MoexProvider(
+      now: _now,
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/securities.json')) {
+          return _jsonResponse({
+            'securities': {
+              'columns': ['EXTRA', ..._catalogColumns.reversed],
+              'data': [
+                42,
+                ['wrong length'],
+                [null, '1', 'SUR', null, 'Sber', false, 'Сбер', 'TQBR', 'SBER'],
+              ],
+            },
+          });
+        }
+
+        return _jsonResponse({
+          'securities': {
+            'columns': _quoteColumns.reversed.toList(),
+            'data': [
+              [],
+              ['SUR', '2026-12-18', 270.04, 'TQBR', 'SBER'],
+            ],
+          },
+          'marketdata': {
+            'columns': _marketColumns.reversed.toList(),
+            'data': [
+              ['2026-12-20 19:15:15', 270.11, 'invalid', 'TQBR', 'SBER'],
+            ],
+          },
+        });
+      }),
+    );
+
+    final result = (await provider.search('sber')).single;
+    expect(result.name, 'Сбер');
+    expect(result.currencyCode, 'RUB');
+    expect((await provider.getQuote(result.symbol))?.price, 270.11);
+  });
+
   test('degrades gracefully when the network or response fails', () async {
     final client = MockClient((request) async {
       if (request.url.path.endsWith('/securities.json')) {

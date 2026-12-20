@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:json_annotation/json_annotation.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
+
+part 'moex_provider.g.dart';
 
 class MoexProvider extends MarketDataProvider {
   MoexProvider({required http.Client client, DateTime Function()? now})
@@ -84,24 +87,18 @@ class MoexProvider extends MarketDataProvider {
       'marketdata.columns': _marketColumns.join(','),
     });
 
-    final security = _quoteRow(
-      _table(data?['securities'], _quoteColumns),
-      secid,
-    );
+    final security = _quoteRow(data?.securities?.rows(_quoteColumns), secid);
     if (security == null) return null;
 
-    final currency = _currencyCode(_text(security['CURRENCYID']));
+    final currency = _currencyCode(security.currency);
     if (currency == null) return null;
 
-    final market = _quoteRow(
-      _table(data?['marketdata'], _marketColumns),
-      secid,
-    );
+    final market = _quoteRow(data?.marketData?.rows(_marketColumns), secid);
     final nowInMoscow = _now().toUtc().add(_moscowOffset);
-    final marketTime = _parseDate(market?['SYSTIME'], dateOnly: false);
+    final marketTime = _parseDate(market?.systemTime, dateOnly: false);
     final recentMarketPrice = _isRecent(marketTime, nowInMoscow)
-        ? _positivePrice(market?['LAST']) ??
-              _positivePrice(market?['LCURRENTPRICE'])
+        ? _positivePrice(market?.lastPrice) ??
+              _positivePrice(market?.currentPrice)
         : null;
 
     final today = DateTime.utc(
@@ -109,11 +106,11 @@ class MoexProvider extends MarketDataProvider {
       nowInMoscow.month,
       nowInMoscow.day,
     );
-    final previousDate = _parseDate(security['PREVDATE'], dateOnly: true);
+    final previousDate = _parseDate(security.previousDate, dateOnly: true);
     final price =
         recentMarketPrice ??
         (_isRecent(previousDate, today)
-            ? _positivePrice(security['PREVPRICE'])
+            ? _positivePrice(security.previousPrice)
             : null);
     if (price == null) return null;
 
@@ -128,7 +125,7 @@ class MoexProvider extends MarketDataProvider {
       'iss.only': 'securities',
       'securities.columns': _catalogColumns.join(','),
     });
-    final rows = _table(data?['securities'], _catalogColumns);
+    final rows = data?.securities?.rows(_catalogColumns);
     if (rows == null) {
       _catalog = null;
       return const [];
@@ -136,24 +133,24 @@ class MoexProvider extends MarketDataProvider {
 
     final instruments = <_Instrument>[];
     for (final row in rows) {
-      final secid = _text(row['SECID']);
-      if (row['BOARDID'] != _board ||
+      final secid = _trimmedText(row.securityId);
+      if (row.boardId != _board ||
           secid == null ||
           !_secidPattern.hasMatch(secid)) {
         continue;
       }
 
-      final quoteType = switch (row['SECTYPE']) {
+      final quoteType = switch (row.securityType) {
         '1' || '2' || 'D' => 'EQUITY',
         'J' => 'ETF',
         _ => null,
       };
       if (quoteType == null) continue;
 
-      final shortName = _text(row['SHORTNAME']);
-      final name = _text(row['SECNAME']);
-      final latinName = _text(row['LATNAME']);
-      final isin = _text(row['ISIN']);
+      final shortName = row.shortName;
+      final name = row.name;
+      final latinName = row.latinName;
+      final isin = row.isin;
       instruments.add(
         _Instrument(
           result: MarketSearchResult(
@@ -162,7 +159,7 @@ class MoexProvider extends MarketDataProvider {
             quoteType: quoteType,
             exchange: 'MISX',
             exchangeName: 'MOEX',
-            currencyCode: _currencyCode(_text(row['CURRENCYID'])),
+            currencyCode: _currencyCode(row.currency),
           ),
           secid: _normalize(secid),
           isin: isin == null ? null : _normalize(isin),
@@ -178,7 +175,7 @@ class MoexProvider extends MarketDataProvider {
     return instruments;
   }
 
-  Future<Map<String, Object?>?> _request(
+  Future<_IssResponse?> _request(
     String path,
     Map<String, String> params,
   ) async {
@@ -195,47 +192,18 @@ class MoexProvider extends MarketDataProvider {
       if (response.statusCode != 200) return null;
 
       final data = jsonDecode(utf8.decode(response.bodyBytes));
-      return data is Map<String, Object?> ? data : null;
+      return data is Map<String, dynamic> ? _IssResponse.fromJson(data) : null;
     } on Exception {
       return null;
     }
   }
 
-  static List<Map<String, Object?>>? _table(
-    Object? value,
-    List<String> requiredColumns,
-  ) {
-    if (value is! Map<String, Object?>) return null;
-
-    final columns = value['columns'];
-    final data = value['data'];
-    if (columns is! List<Object?> ||
-        data is! List<Object?> ||
-        !requiredColumns.every(columns.contains) ||
-        columns.any((column) => column is! String)) {
-      return null;
-    }
-    final names = columns.cast<String>();
-
-    return [
-      for (final row in data)
-        if (row is List<Object?> && row.length == names.length)
-          Map.fromIterables(names, row),
-    ];
-  }
-
-  static Map<String, Object?>? _quoteRow(
-    List<Map<String, Object?>>? table,
-    String secid,
-  ) => table
-      ?.where((row) => row['SECID'] == secid && row['BOARDID'] == _board)
+  static _IssRow? _quoteRow(Iterable<_IssRow>? rows, String secid) => rows
+      ?.where((row) => row.securityId == secid && row.boardId == _board)
       .firstOrNull;
 
   static String _normalize(String value) =>
       value.trim().toLowerCase().replaceAll('ё', 'е');
-
-  static String? _text(Object? value) =>
-      value is String && value.trim().isNotEmpty ? value.trim() : null;
 
   static String? _currencyCode(String? currency) {
     if (currency == 'SUR') return 'RUB';
@@ -244,8 +212,8 @@ class MoexProvider extends MarketDataProvider {
         : null;
   }
 
-  static double? _positivePrice(Object? value) =>
-      value is num && value.isFinite && value > 0 ? value.toDouble() : null;
+  static double? _positivePrice(num? value) =>
+      value != null && value.isFinite && value > 0 ? value.toDouble() : null;
 
   static bool _isRecent(DateTime? date, DateTime now) {
     if (date == null) return false;
@@ -254,9 +222,9 @@ class MoexProvider extends MarketDataProvider {
   }
 
   // Interpret offsetless ISS dates and timestamps in Moscow local time.
-  static DateTime? _parseDate(Object? value, {required bool dateOnly}) {
+  static DateTime? _parseDate(String? value, {required bool dateOnly}) {
     final length = dateOnly ? 10 : 19;
-    if (value is! String || value.length != length) return null;
+    if (value == null || value.length != length) return null;
 
     final normalized = value.replaceFirst(' ', 'T');
     final date = DateTime.tryParse(
@@ -291,3 +259,115 @@ class _Instrument {
     return null;
   }
 }
+
+@JsonSerializable(createToJson: false)
+class _IssResponse {
+  const _IssResponse({this.securities, this.marketData});
+
+  factory _IssResponse.fromJson(Map<String, dynamic> json) =>
+      _$IssResponseFromJson(json);
+
+  @JsonKey(fromJson: _readTable)
+  final _IssTable? securities;
+  @JsonKey(name: 'marketdata', fromJson: _readTable)
+  final _IssTable? marketData;
+}
+
+@JsonSerializable(createToJson: false)
+class _IssTable {
+  const _IssTable({this.columns, this.data});
+
+  factory _IssTable.fromJson(Map<String, dynamic> json) =>
+      _$IssTableFromJson(json);
+
+  @JsonKey(fromJson: _readColumns)
+  final List<String>? columns;
+  @JsonKey(fromJson: _readData)
+  final List<Object?>? data;
+
+  Iterable<_IssRow>? rows(List<String> requiredColumns) {
+    final names = columns;
+    final values = data;
+    if (names == null ||
+        values == null ||
+        !requiredColumns.every(names.contains)) {
+      return null;
+    }
+
+    // ISS rows are positional. Bind them to the returned column names first.
+    return values
+        .whereType<List<Object?>>()
+        .where((row) => row.length == names.length)
+        .map((row) => _IssRow.fromJson(Map.fromIterables(names, row)));
+  }
+}
+
+@JsonSerializable(createToJson: false)
+class _IssRow {
+  const _IssRow({
+    this.securityId,
+    this.boardId,
+    this.shortName,
+    this.name,
+    this.latinName,
+    this.isin,
+    this.currency,
+    this.securityType,
+    this.previousPrice,
+    this.previousDate,
+    this.lastPrice,
+    this.currentPrice,
+    this.systemTime,
+  });
+
+  factory _IssRow.fromJson(Map<String, dynamic> json) => _$IssRowFromJson(json);
+
+  @JsonKey(name: 'SECID', fromJson: _rawText)
+  final String? securityId;
+  @JsonKey(name: 'BOARDID', fromJson: _rawText)
+  final String? boardId;
+  @JsonKey(name: 'SHORTNAME', fromJson: _trimmedText)
+  final String? shortName;
+  @JsonKey(name: 'SECNAME', fromJson: _trimmedText)
+  final String? name;
+  @JsonKey(name: 'LATNAME', fromJson: _trimmedText)
+  final String? latinName;
+  @JsonKey(name: 'ISIN', fromJson: _trimmedText)
+  final String? isin;
+  @JsonKey(name: 'CURRENCYID', fromJson: _trimmedText)
+  final String? currency;
+  @JsonKey(name: 'SECTYPE', fromJson: _rawText)
+  final String? securityType;
+  @JsonKey(name: 'PREVPRICE', fromJson: _number)
+  final num? previousPrice;
+  @JsonKey(name: 'PREVDATE', fromJson: _rawText)
+  final String? previousDate;
+  @JsonKey(name: 'LAST', fromJson: _number)
+  final num? lastPrice;
+  @JsonKey(name: 'LCURRENTPRICE', fromJson: _number)
+  final num? currentPrice;
+  @JsonKey(name: 'SYSTIME', fromJson: _rawText)
+  final String? systemTime;
+}
+
+_IssTable? _readTable(Object? value) =>
+    value is Map<String, dynamic> ? _IssTable.fromJson(value) : null;
+
+List<String>? _readColumns(Object? value) {
+  if (value is! List<Object?> || value.any((element) => element is! String)) {
+    return null;
+  }
+  return value.cast<String>();
+}
+
+List<Object?>? _readData(Object? value) =>
+    value is List<Object?> ? value : null;
+
+String? _rawText(Object? value) => value is String ? value : null;
+
+String? _trimmedText(Object? value) {
+  final text = _rawText(value)?.trim();
+  return text != null && text.isNotEmpty ? text : null;
+}
+
+num? _number(Object? value) => value is num ? value : null;
