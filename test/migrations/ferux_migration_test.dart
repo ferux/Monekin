@@ -4,50 +4,67 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/ferux/ferux_migrations.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   test(
-    'applies new Ferux versions without changing the Monekin version',
+    'upgrades a Ferux v4 card without changing the Monekin version',
     () async {
       final directory = await Directory.systemTemp.createTemp(
         'ferux-migration-',
       );
       addTearDown(() => directory.delete(recursive: true));
 
-      final file = File('${directory.path}/test.db');
-      var db = AppDB.forTesting(NativeDatabase(file));
-
+      final file = await File('assets/sql/samples/v14_sample.db')
+          .copy('${directory.path}/test.db');
+      final raw = sqlite3.open(file.path);
+      late final String accountId;
+      const upstreamVersion = 14;
       try {
-        final upstreamVersion = await db
-            .customSelect('PRAGMA user_version')
-            .map((row) => row.read<int>('user_version'))
-            .getSingle();
-        expect(upstreamVersion, db.schemaVersion);
-        expect(await _appliedVersions(db), [1, 2, 3, 4]);
-
-        await migrateFerux(
-          db,
-          latestVersion: 5,
-          loadMigration: (version) async {
-            expect(version, 5);
-            return 'CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);';
-          },
+        raw.execute('PRAGMA user_version = $upstreamVersion');
+        raw.execute(
+          'CREATE TABLE ferux_migrations (version INTEGER PRIMARY KEY)',
         );
-        expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
-        expect(
-          await db
-              .customSelect('PRAGMA user_version')
-              .map((row) => row.read<int>('user_version'))
-              .getSingle(),
-          upstreamVersion,
+        for (final version in [1, 2, 3, 4]) {
+          raw.execute(File(feruxMigrationPath(version)).readAsStringSync());
+          raw.execute('INSERT INTO ferux_migrations VALUES (?)', [version]);
+        }
+        accountId =
+            raw
+                    .select(
+                      "SELECT id FROM accounts WHERE type = 'money' LIMIT 1",
+                    )
+                    .single['id']
+                as String;
+        raw.execute(
+          'INSERT INTO ferux_accounts (account_id, card_last_four, is_card, include_in_available) VALUES (?, ?, ?, ?)',
+          [accountId, '0042', 1, 0],
         );
       } finally {
-        await db.close();
+        raw.close();
       }
 
-      db = AppDB.forTesting(NativeDatabase(file));
+      final db = AppDB.forTesting(NativeDatabase(file));
       addTearDown(db.close);
-      await expectLater(_appliedVersions(db), throwsStateError);
+      expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+      expect(
+        await db
+            .customSelect('PRAGMA user_version')
+            .map((row) => row.read<int>('user_version'))
+            .getSingle(),
+        upstreamVersion,
+      );
+      final card = await db
+          .customSelect('SELECT * FROM ferux_accounts')
+          .getSingle();
+      expect(card.read<String>('account_id'), accountId);
+      expect(card.read<String>('card_last_four'), '0042');
+      expect(card.read<int>('is_card'), 1);
+      expect(card.read<int>('include_in_available'), 0);
+      expect(
+        await db.customSelect('SELECT * FROM ferux_card_aliases').get(),
+        isEmpty,
+      );
     },
   );
 
@@ -58,7 +75,7 @@ void main() {
     await expectLater(
       migrateFerux(
         db,
-        latestVersion: 5,
+        latestVersion: 6,
         loadMigration: (_) async => '''
           CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);
           INSERT INTO ferux_missing_table VALUES (1);
@@ -67,7 +84,7 @@ void main() {
       throwsException,
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
     expect(
       await db
           .customSelect(
@@ -82,13 +99,30 @@ void main() {
     final db = AppDB.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
     await migrateFerux(
       db,
       loadMigration: (_) async => throw StateError('Unexpected migration'),
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+  });
+
+  test('refuses to open a database with a future Ferux version', () async {
+    final directory = await Directory.systemTemp.createTemp('ferux-future-');
+    addTearDown(() => directory.delete(recursive: true));
+
+    final file = File('${directory.path}/future.db');
+    final db = AppDB.forTesting(NativeDatabase(file));
+    try {
+      await db.customStatement('INSERT INTO ferux_migrations VALUES (6)');
+    } finally {
+      await db.close();
+    }
+
+    final reopened = AppDB.forTesting(NativeDatabase(file));
+    addTearDown(reopened.close);
+    await expectLater(_appliedVersions(reopened), throwsStateError);
   });
 }
 

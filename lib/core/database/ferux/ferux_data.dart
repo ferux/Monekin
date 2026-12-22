@@ -3,6 +3,21 @@ import 'package:monekin/core/database/app_db.dart';
 Future<void> deleteOrphanedFeruxData(AppDB db) async {
   await db.customUpdate(
     '''
+    DELETE FROM ferux_card_aliases
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM ferux_accounts
+      JOIN accounts ON accounts.id = ferux_accounts.account_id
+      WHERE ferux_accounts.account_id = ferux_card_aliases.account_id
+        AND ferux_accounts.is_card = 1
+        AND accounts.type = 'money'
+    )
+    ''',
+    updates: {db.accounts},
+  );
+
+  await db.customUpdate(
+    '''
     DELETE FROM ferux_accounts
     WHERE NOT EXISTS (
       SELECT 1 FROM accounts WHERE accounts.id = ferux_accounts.account_id
@@ -45,6 +60,10 @@ Future<void> deleteOrphanedFeruxData(AppDB db) async {
 }
 
 Future<void> clearFeruxData(AppDB db) async {
+  await db.customUpdate(
+    'DELETE FROM ferux_card_aliases',
+    updates: {db.accounts},
+  );
   await db.customUpdate('DELETE FROM ferux_accounts', updates: {db.accounts});
   await db.customUpdate(
     'DELETE FROM ferux_transactions',

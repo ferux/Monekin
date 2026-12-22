@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:fl_chart/fl_chart.dart';
@@ -15,10 +16,14 @@ import 'package:monekin/app/vacations/vacations.page.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/app-data/app_data_service.dart';
+import 'package:monekin/core/database/services/category/category_service.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/database/services/user-setting/default_transaction_values.service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/database/services/vacation/vacation_service.dart';
 import 'package:monekin/core/models/account/account.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
@@ -694,6 +699,217 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
+  });
+
+  test(
+    'an imported purchase needs a category and respects the account currency',
+    () async {
+      final account = (await AccountService.instance
+          .getAccountById('refresh-account')
+          .first)!;
+      for (final code in ['EUR', 'RUB']) {
+        final form = TransactionFormController(
+          mode: TransactionType.expense,
+          expensePrefill: (
+            account: account,
+            amount: 163.42,
+            currency: Currency(name: code, code: code, symbol: code),
+            merchant: 'Example shop',
+          ),
+        )..initialize();
+        addTearDown(form.dispose);
+        await form.waitForFormDefaults();
+        expect(form.fromAccount?.id, account.id);
+        expect(form.titleController.text, 'Example shop');
+        expect(form.selectedCategory, isNull);
+        expect(form.transactionValue, code == 'EUR' ? 163.42 : 0);
+        expect(form.purchaseAmount, code == 'RUB' ? 163.42 : null);
+        expect(form.purchaseCurrency?.code, code == 'RUB' ? 'RUB' : null);
+      }
+    },
+  );
+
+  test(
+    'an imported purchase keeps the edited amount through currency changes',
+    () async {
+      final euroAccount = (await AccountService.instance
+          .getAccountById('refresh-account')
+          .first)!;
+      final euro = Currency.fromDB(currencyInDB: euroAccount.currency);
+      final ruble = Currency(code: 'RUB', name: 'Ruble', symbol: '₽');
+      final dollar = Currency(code: 'USD', name: 'Dollar', symbol: 'USD');
+      final rubleAccount = Account.fromDB(
+        euroAccount.copyWith(id: 'ruble'),
+        ruble,
+      );
+      final otherRubleAccount = Account.fromDB(
+        euroAccount.copyWith(id: 'other-ruble'),
+        ruble,
+      );
+      final dollarAccount = Account.fromDB(
+        euroAccount.copyWith(id: 'dollar'),
+        dollar,
+      );
+      final form = TransactionFormController(
+        mode: TransactionType.expense,
+        expensePrefill: (
+          account: euroAccount,
+          amount: 20,
+          currency: euro,
+          merchant: null,
+        ),
+      )..initialize();
+      addTearDown(form.dispose);
+      await form.waitForFormDefaults();
+
+      form.amountTextController.text = '21.50';
+      form.setFromAccount(rubleAccount);
+      expect(form.purchaseCurrency?.code, 'EUR');
+      expect(form.purchaseAmount, 21.50);
+      expect(form.transactionValue, 0);
+
+      form.applyAmountFromSelector(2150);
+      form.setFromAccount(otherRubleAccount);
+      expect(form.transactionValue, 2150);
+      expect(form.purchaseAmount, 21.50);
+
+      form.setFromAccount(dollarAccount);
+      expect(form.transactionValue, 0);
+      expect(form.purchaseCurrency?.code, 'EUR');
+      expect(form.purchaseAmount, 21.50);
+
+      form.purchaseAmountController.text = '22,25';
+      form.onPurchaseAmountChanged('22,25');
+      form.setFromAccount(euroAccount);
+      expect(form.showsPurchaseReceipt, isFalse);
+      expect(form.transactionValue, 22.25);
+
+      form.setFromAccount(rubleAccount);
+      expect(form.purchaseCurrency?.code, 'EUR');
+      expect(form.purchaseAmount, 22.25);
+      expect(form.transactionValue, 0);
+
+      form.applyAmountFromSelector(2225);
+      form.setPurchaseCurrency(null);
+      form.setFromAccount(euroAccount);
+      expect(form.showsPurchaseReceipt, isFalse);
+      expect(form.transactionValue, 2225);
+    },
+  );
+
+  testWidgets('a cross-currency import saves only after entering the charge', (
+    tester,
+  ) async {
+    final priorTransaction =
+        DefaultTransactionValuesService.lastCreatedTransaction.value;
+    addTearDown(() {
+      DefaultTransactionValuesService.lastCreatedTransaction.value =
+          priorTransaction;
+    });
+
+    final form = (await tester.runAsync(() async {
+      final euroAccount = (await AccountService.instance
+          .getAccountById('refresh-account')
+          .first)!;
+      final euro = Currency.fromDB(currencyInDB: euroAccount.currency);
+      final ruble = (await (db.select(
+        db.currencies,
+      )..where((c) => c.code.equals('RUB'))).getSingle());
+      final rubleAccount = Account.fromDB(
+        euroAccount.copyWith(id: 'import-ruble', name: 'Import ruble'),
+        ruble,
+      );
+      await AccountService.instance.insertAccount(rubleAccount);
+      addTearDown(() => AccountService.instance.deleteAccount(rubleAccount.id));
+
+      final rate = ExchangeRateInDB(
+        id: 'import-ruble-rate',
+        date: DateTime.now().subtract(const Duration(minutes: 1)),
+        currencyCode: 'RUB',
+        exchangeRate: 0.01,
+      );
+      await db.into(db.exchangeRates).insert(rate);
+      addTearDown(
+        () => (db.delete(
+          db.exchangeRates,
+        )..where((r) => r.id.equals(rate.id))).go(),
+      );
+
+      final form = TransactionFormController(
+        mode: TransactionType.expense,
+        expensePrefill: (
+          account: euroAccount,
+          amount: 20,
+          currency: euro,
+          merchant: 'Import example',
+        ),
+      )..initialize();
+      addTearDown(form.dispose);
+      await form.waitForFormDefaults();
+      form.selectedCategory =
+          (await CategoryService.instance.getMainCategories().first).firstWhere(
+            (category) => category.type.isExpense,
+          );
+      form.setFromAccount(rubleAccount);
+      return form;
+    }))!;
+
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: rootNavigatorKey,
+          scaffoldMessengerKey: snackbarKey,
+          home: const Scaffold(),
+        ),
+      ),
+    );
+    const formKey = ValueKey('import-form');
+    unawaited(
+      rootNavigatorKey.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(key: formKey)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byKey(formKey));
+
+    expect(form.purchaseCurrency?.code, 'EUR');
+    expect(form.purchaseAmount, 20);
+    expect(form.amountTextController.text, isEmpty);
+    await tester.runAsync(() => form.submitForm(context));
+    await tester.pumpAndSettle();
+    expect(find.text(t.ferux_fx.enter_charge), findsOneWidget);
+
+    Future<List<TransactionInDB>> savedRows() => (db.select(
+      db.transactions,
+    )..where((row) => row.accountID.equals('import-ruble'))).get();
+    expect(await tester.runAsync(savedRows), isEmpty);
+
+    await tester.runAsync(() async {
+      final rubleAccount = form.fromAccount;
+      final estimate = form.estimatePurchaseCharge(context);
+      expect(form.isEstimatingPurchaseCharge, isTrue);
+      form.setFromAccount(form.expensePrefill!.account);
+      form.setFromAccount(rubleAccount);
+      await estimate;
+      expect(form.transactionValue, 0);
+
+      await form.estimatePurchaseCharge(context);
+      expect(form.transactionValue, 2000);
+      expect(form.isPurchaseChargeEstimated, isTrue);
+      form.amountTextController.text = '2035';
+      await form.submitForm(context);
+    });
+    await tester.pumpAndSettle();
+    expect(find.byKey(formKey), findsNothing);
+
+    final row = (await tester.runAsync(savedRows))!.single;
+    expect(row.value, -2035);
+    final saved = await tester.runAsync(
+      () => TransactionService.instance.getTransactionById(row.id).first,
+    );
+    expect(saved?.purchaseReceipt?.amount, 20);
+    expect(saved?.purchaseReceipt?.currency.code, 'EUR');
+    expect(saved?.purchaseReceipt?.estimatedCharge, isFalse);
   });
 
   test(

@@ -1,5 +1,8 @@
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
+import 'package:monekin/core/services/market_data/moex_client.dart';
+import 'package:monekin/core/services/market_data/moex_provider.dart';
+import 'package:monekin/core/services/market_data/stock_exchange.enum.dart';
 import 'package:monekin/core/services/market_data/yahoo_finance_provider.dart';
 
 /// A single, 100%-weight taxonomy assignment guessed from online data.
@@ -8,22 +11,103 @@ typedef OnlineTaxonomyGuess = ({String taxonomyId, String categoryId});
 /// Entry point for the online market-data lookup (search, autofill and logos).
 ///
 /// Monekin stays offline-first: calls only happen as a result of a user action
-/// and degrade to empty/null when offline. Swap [provider] to add more sources.
+/// and degrade to empty/null when offline.
 class MarketDataService {
-  MarketDataService._(this.provider);
+  MarketDataService(this._yahoo, this._moex);
 
-  static final MarketDataService instance = MarketDataService._(
+  static final MarketDataService instance = MarketDataService(
     YahooFinanceProvider(),
+    MoexProvider(client: MoexClient()),
   );
 
-  final MarketDataProvider provider;
+  final YahooFinanceProvider _yahoo;
+  final MarketDataProvider _moex;
 
-  Future<List<MarketSearchResult>> search(String query) async {
-    return provider.search(query);
+  /// Each source can populate the form while the other is still loading.
+  Stream<List<MarketSearchResult>> search(
+    String query, {
+    StockExchange exchange = StockExchange.all,
+    int limit = 16,
+  }) async* {
+    final text = query.trim();
+    if (text.isEmpty || limit <= 0) {
+      yield const [];
+      return;
+    }
+
+    final upper = text.toUpperCase();
+    final moscowOnly =
+        exchange == StockExchange.moex ||
+        (exchange == StockExchange.all &&
+            (upper.endsWith('.ME') || RegExp(r'[А-ЯЁ]').hasMatch(upper)));
+    final requests = [
+      if (exchange == StockExchange.all || exchange == StockExchange.moex)
+        _moex.search(text, limit: limit),
+      if (!moscowOnly) _international(text, exchange, limit),
+    ];
+
+    final results = <String, MarketSearchResult>{};
+    final exact = exchange.tickerFor(text);
+    int rank(MarketSearchResult hit) {
+      final symbol = hit.symbol.toUpperCase();
+      if (symbol == exact || symbol == upper) return 0;
+      if (symbol.split('.').first == upper) return 1;
+      if (hit.name.toUpperCase() == upper) return 2;
+      if (symbol.startsWith(upper)) return 3;
+      if (hit.name.toUpperCase().startsWith(upper)) return 4;
+      return 5;
+    }
+
+    await for (final batch in Stream.fromFutures(requests)) {
+      for (final hit in batch) {
+        results[hit.symbol.toUpperCase()] = hit;
+      }
+      final ranked = results.values.indexed.toList()
+        ..sort((a, b) {
+          final byRank = rank(a.$2).compareTo(rank(b.$2));
+          return byRank != 0 ? byRank : a.$1.compareTo(b.$1);
+        });
+      yield ranked.take(limit).map((entry) => entry.$2).toList();
+    }
   }
 
-  Future<MarketQuote?> getQuote(String symbol) async {
-    return provider.getQuote(symbol);
+  Future<List<MarketSearchResult>> _international(
+    String text,
+    StockExchange exchange,
+    int limit,
+  ) async {
+    final candidate = exchange.tickerFor(text);
+    final hits = await _yahoo.search(text, limit: limit);
+    final results = hits
+        .where(
+          (hit) => !StockExchange.moex.accepts(hit) && exchange.accepts(hit),
+        )
+        .toList();
+
+    // Yahoo's suggestions may omit the local listing in favour of an ADR.
+    // Confirm an explicit or exchange-qualified symbol with the chart endpoint.
+    if (candidate != null &&
+        (exchange != StockExchange.all ||
+            candidate.contains('.') ||
+            candidate != text.toUpperCase() ||
+            hits.isEmpty) &&
+        !candidate.endsWith('.ME') &&
+        !results.any((hit) => hit.symbol.toUpperCase() == candidate)) {
+      final direct = await _yahoo.lookupSymbol(candidate);
+      if (direct != null &&
+          !StockExchange.moex.accepts(direct) &&
+          exchange.accepts(direct)) {
+        results.insert(0, direct);
+      }
+    }
+    return results;
+  }
+
+  Future<MarketQuote?> getQuote(String symbol) {
+    final ticker = symbol.trim().toUpperCase();
+    return ticker.endsWith('.ME')
+        ? _moex.getQuote(ticker)
+        : _yahoo.getQuote(ticker);
   }
 
   final _tickersWithoutLogo = <String>{};
@@ -31,7 +115,8 @@ class MarketDataService {
   String? logoUrlForTicker(String? ticker) {
     final t = _normalizeTicker(ticker);
     if (t == null || _tickersWithoutLogo.contains(t)) return null;
-    return provider.logoUrl(t);
+    if (t.endsWith('.ME')) return null;
+    return _yahoo.logoUrl(t);
   }
 
   /// Remembers that [ticker] has no logo, so we stop re-requesting it (and
@@ -131,6 +216,10 @@ class MarketDataService {
     if (exchange == null) return null;
 
     switch (exchange.toUpperCase()) {
+      case 'MISX':
+      case 'MCX':
+      case 'WSE':
+        return 'r_eu_east';
       // United States / Canada
       case 'NMS':
       case 'NGM':

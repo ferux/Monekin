@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "Acquisto di {{amount}} {{currency}} con carta {{card}} presso {{merchant}}",
+    "example_merchant": "Caffè Esempio",
+    "private_preview": "Acquisto rilevato"
+  },
   "UI-ACTIONS": {
     "cancel": "Annulla",
     "confirm": "Conferma",

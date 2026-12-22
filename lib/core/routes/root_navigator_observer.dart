@@ -1,21 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
-class MainLayoutNavObserver extends RouteObserver<PageRoute<dynamic>> {
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    super.didPush(route, previousRoute);
-    //  Logger.printDebug('Main layout nav observer: Did push');
-  }
+/// Root dialogs and side drawers cover the content navigator.
+final rootOverlayVisible = ValueNotifier<bool>(false);
 
+class MainLayoutNavObserver extends NavigatorObserver {
   @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
-    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
-    //  Logger.printDebug('Main layout nav observer: Did replace');
-  }
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    super.didPop(route, previousRoute);
-    //  Logger.printDebug('Main layout nav observer: Did pop');
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    rootOverlayVisible.value = !topRoute.isFirst;
   }
 }

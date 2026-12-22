@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/app/accounts/account_type_selector.dart';
 import 'package:monekin/app/accounts/tracking_mode_selector.dart';
 import 'package:monekin/app/accounts/widgets/account_group.dart';
 import 'package:monekin/app/accounts/widgets/balance_currency_form_field.dart';
+import 'package:monekin/app/accounts/widgets/card_endings_field.dart';
 import 'package:monekin/app/categories/form/icon_and_color_selector.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/core/database/app_db.dart';
@@ -54,7 +54,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _groupController = TextEditingController();
-  final TextEditingController _cardDigitsController = TextEditingController();
+  CardEndingsDraft _cardEndings = (primary: '', aliases: const []);
   final FocusNode _groupFocusNode = FocusNode();
 
   /// The group names already in use, offered as autocomplete suggestions.
@@ -147,7 +147,12 @@ class _AccountFormPageState extends State<AccountFormPage> {
     final groupText = _groupController.text.trim();
     final groupName = groupText.isEmpty ? null : groupText;
     final isCard = _formType == AccountFormType.card;
-    final cardDigits = _cardDigitsController.text;
+    final cardEndings = isCard
+        ? [
+            if (_cardEndings.primary.isNotEmpty) _cardEndings.primary,
+            ..._cardEndings.aliases.where((ending) => ending.isNotEmpty),
+          ]
+        : const <String>[];
 
     final accountToSubmit = Account(
       id: existingAccount?.id ?? generateUUID(),
@@ -159,7 +164,8 @@ class _AccountFormPageState extends State<AccountFormPage> {
       closingDate: _closeDate,
       type: _type,
       isCard: isCard,
-      cardLastFour: isCard && cardDigits.isNotEmpty ? cardDigits : null,
+      cardLastFour: cardEndings.firstOrNull,
+      cardAliases: cardEndings.skip(1).toList(),
       includeInAvailable: _includeInAvailable,
       isSaving: _type == AccountType.money ? _isSaving : false,
       trackingMode: _type == AccountType.investment
@@ -258,7 +264,6 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
     _nameController.text = account.shortName;
     _groupController.text = account.groupName ?? '';
-    _cardDigitsController.text = account.cardLastFour ?? '';
     _ibanController.text = account.iban ?? '';
     _swiftController.text = account.swift ?? '';
     _textController.text = account.description ?? '';
@@ -268,6 +273,10 @@ class _AccountFormPageState extends State<AccountFormPage> {
       _openingDate = account.date;
       _closeDate = account.closingDate;
       _formType = account.formType;
+      _cardEndings = (
+        primary: account.cardLastFour ?? '',
+        aliases: account.cardAliases,
+      );
       _isSaving = account.isSaving;
       _includeInAvailable = account.includeInAvailable;
       _trackingMode = account.trackingMode;
@@ -282,7 +291,6 @@ class _AccountFormPageState extends State<AccountFormPage> {
     _nameController.dispose();
     _groupController.removeListener(_adoptGroupStyleIfUntouched);
     _groupController.dispose();
-    _cardDigitsController.dispose();
     _groupFocusNode.dispose();
     _balanceController.dispose();
     _textController.dispose();
@@ -600,26 +608,9 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
                   if (_formType == AccountFormType.card) {
                     add(
-                      TextFormField(
-                        controller: _cardDigitsController,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        decoration: InputDecoration(
-                          labelText: t.ferux_accounts.last_four,
-                          hintText: Account.cardEndingPlaceholder,
-                          helperText: t.ferux_accounts.last_four_optional,
-                        ),
-                        validator: (value) {
-                          if (value == null || value.isEmpty) return null;
-
-                          return RegExp(r'^[0-9]{4}$').hasMatch(value)
-                              ? null
-                              : t.ferux_accounts.invalid_last_four;
-                        },
-                        autovalidateMode: AutovalidateMode.onUserInteraction,
-                        textInputAction: TextInputAction.next,
+                      CardEndingsField(
+                        initial: _cardEndings,
+                        onChanged: (draft) => _cardEndings = draft,
                       ),
                     );
                   }

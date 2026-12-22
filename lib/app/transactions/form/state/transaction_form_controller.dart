@@ -43,11 +43,19 @@ import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
+typedef ExpensePrefill = ({
+  Account account,
+  double amount,
+  Currency currency,
+  String? merchant,
+});
+
 class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
     MoneyTransaction? transactionToEdit,
     Account? fromAccount,
+    this.expensePrefill,
     Account? toAccount,
     Debt? linkedDebt,
     SecurityInDB? security,
@@ -69,6 +77,7 @@ class TransactionFormController extends ChangeNotifier {
   final TransactionType? _mode;
   final MoneyTransaction? _transactionToEdit;
   final Account? _prefillFromAccount;
+  final ExpensePrefill? expensePrefill;
   final Account? _prefillToAccount;
   final Debt? _linkedDebt;
 
@@ -95,6 +104,7 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController purchaseAmountController =
       TextEditingController();
   Currency? purchaseCurrency;
+  Currency? _importedPurchaseCurrency;
   bool isPurchaseChargeEstimated = false;
   bool isEstimatingPurchaseCharge = false;
   int _purchaseEstimateRequest = 0;
@@ -566,14 +576,16 @@ class TransactionFormController extends ChangeNotifier {
     try {
       parsed = evaluateExpression(raw);
     } catch (_) {
-      if (showsPurchaseReceipt) {
+      if (showsPurchaseReceipt || _importedPurchaseCurrency != null) {
         transactionValue = 0;
         _safeNotify();
       }
       return;
     }
 
-    transactionValue = parsed;
+    transactionValue = _importedPurchaseCurrency != null && !parsed.isFinite
+        ? 0
+        : parsed;
     _safeNotify();
   }
 
@@ -585,6 +597,7 @@ class TransactionFormController extends ChangeNotifier {
     _clearEstimatedCharge();
     purchaseAmountController.clear();
     purchaseCurrency = currency;
+    if (_importedPurchaseCurrency != null) _importedPurchaseCurrency = currency;
     _safeNotify();
   }
 
@@ -698,8 +711,9 @@ class TransactionFormController extends ChangeNotifier {
 
   void onTransactionTypeChanged(TransactionType newType) {
     if (newType == transactionType) return;
-    if (newType != TransactionType.expense && showsPurchaseReceipt) {
-      setPurchaseCurrency(null);
+    if (newType != TransactionType.expense) {
+      _importedPurchaseCurrency = null;
+      if (showsPurchaseReceipt) setPurchaseCurrency(null);
     }
 
     transactionType = newType;
@@ -726,11 +740,31 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   Future<void> _initializeFormValues() async {
+    final prefill = expensePrefill;
+    if (prefill != null) {
+      fromAccount = prefill.account;
+      _importedPurchaseCurrency = prefill.currency;
+      titleController.text = prefill.merchant ?? '';
+      if (prefill.currency.code == prefill.account.currencyId) {
+        transactionValue = prefill.amount;
+        syncAmountFieldFromTransactionValue();
+      } else {
+        purchaseCurrency = prefill.currency;
+        purchaseAmountController.text = _plainNumber(prefill.amount);
+      }
+    }
+
     if (_linkedDebt == null) {
       // Capture entry time once, even when the receipt is backdated.
       _formTags.vacationTag = await VacationService.instance
           .watchActiveTag(DateTime.now())
           .first;
+    }
+
+    // Imported purchases start with today's date and require a fresh category.
+    if (prefill != null) {
+      _safeNotify();
+      return;
     }
 
     final settings = await DefaultTransactionValuesService.instance
@@ -1293,20 +1327,36 @@ class TransactionFormController extends ChangeNotifier {
   void setFromAccount(Account? a) {
     final changedChargeCurrency = fromAccount?.currencyId != a?.currencyId;
     fromAccount = a;
-    if (showsPurchaseReceipt && changedChargeCurrency) {
-      _cancelPurchaseEstimate();
-      isPurchaseChargeEstimated = false;
-
-      if (purchaseCurrency?.code == a?.currencyId) {
-        transactionValue = purchaseAmount ?? 0;
-        purchaseAmountController.clear();
-        purchaseCurrency = null;
-      } else {
-        transactionValue = 0;
-      }
-      syncAmountFieldFromTransactionValue();
+    if (transactionType == TransactionType.expense && changedChargeCurrency) {
+      _changePurchaseChargeCurrency(a?.currencyId);
     }
     _safeNotify();
+  }
+
+  void _changePurchaseChargeCurrency(String? chargeCurrencyCode) {
+    if (!showsPurchaseReceipt) {
+      final importedCurrency = _importedPurchaseCurrency;
+      if (importedCurrency == null ||
+          importedCurrency.code == chargeCurrencyCode) {
+        return;
+      }
+
+      purchaseCurrency = importedCurrency;
+      purchaseAmountController.text = transactionValue.isFinite
+          ? _plainNumber(transactionValue)
+          : '';
+    }
+
+    _cancelPurchaseEstimate();
+    isPurchaseChargeEstimated = false;
+    if (purchaseCurrency?.code == chargeCurrencyCode) {
+      transactionValue = purchaseAmount ?? 0;
+      purchaseAmountController.clear();
+      purchaseCurrency = null;
+    } else {
+      transactionValue = 0;
+    }
+    syncAmountFieldFromTransactionValue();
   }
 
   void setTransferAccount(Account? a) {

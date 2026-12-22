@@ -5,6 +5,7 @@ import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/settings/pages/appareance_settings.page.dart';
 import 'package:monekin/app/settings/pages/backup/backup_settings.page.dart';
 import 'package:monekin/app/settings/pages/general_settings.page.dart';
+import 'package:monekin/app/settings/pages/notification_diagnostics.page.dart';
 import 'package:monekin/app/settings/pages/notifications_settings.page.dart';
 import 'package:monekin/app/settings/pages/transactions_settings.page.dart';
 import 'package:monekin/app/tags/tag_list.page.dart';
@@ -12,6 +13,7 @@ import 'package:monekin/core/extensions/padding.extension.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/saved_filters_list_page.dart';
 import 'package:monekin/core/routes/route_utils.dart';
+import 'package:monekin/core/services/notifications/notification_diagnostics.dart';
 import 'package:monekin/core/services/notifications/notification_service.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
@@ -54,6 +56,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 icon: Icons.notifications_rounded,
                 onTap: () =>
                     RouteUtils.pushRoute(const NotificationsSettingsPage()),
+              ),
+            if (NotificationDiagnostics.isSupported)
+              _SettingRouteTile(
+                title: t.ferux_diagnostics.title,
+                subtitle: t.ferux_diagnostics.subtitle,
+                icon: Icons.inbox_outlined,
+                onTap: () =>
+                    RouteUtils.pushRoute(const NotificationDiagnosticsPage()),
               ),
             _SettingRouteTile(
               title: t.settings.appearance.menu_title,

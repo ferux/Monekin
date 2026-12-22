@@ -42,4 +42,16 @@ class ContentModalObserver extends NavigatorObserver {
     super.didRemove(route, previousRoute);
     if (_isBlockingModal(route)) _decrement();
   }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    final wasModal = oldRoute != null && _isBlockingModal(oldRoute);
+    final isModal = newRoute != null && _isBlockingModal(newRoute);
+    if (wasModal == isModal) return;
+    if (isModal) {
+      contentModalRoutesCount.value++;
+    } else {
+      _decrement();
+    }
+  }
 }

@@ -1,4 +1,9 @@
 {
+  "FERUX_TEXT": {
+    "example_message": "卡號末四碼 {{card}}，消費 {{amount}} {{currency}}，商店為 {{merchant}}",
+    "example_merchant": "範例咖啡館",
+    "private_preview": "已辨識消費"
+  },
   "UI-ACTIONS": {
     "cancel": "取消",
     "confirm": "確認",

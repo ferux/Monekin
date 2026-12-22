@@ -7,11 +7,13 @@ import 'package:monekin/app/layout/indexed_stacks/fade_indexed_stack.dart';
 import 'package:monekin/app/layout/page_context.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/layout/widgets/app_bottom_bar.dart';
+import 'package:monekin/app/transactions/form/clipboard_import_listener.dart';
 import 'package:monekin/app/whats_new/whats_new.service.dart';
 import 'package:monekin/core/presentation/animations/animate_fab.dart';
 import 'package:monekin/core/presentation/responsive/breakpoints.dart';
 import 'package:monekin/core/routes/destinations.dart';
 import 'package:monekin/core/services/home_widgets/home_widget_service.dart';
+import 'package:monekin/core/services/notifications/notification_diagnostics.dart';
 import 'package:monekin/core/utils/app_utils.dart';
 import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
 
@@ -29,10 +31,17 @@ class PageSwitcher extends StatefulWidget {
 class PageSwitcherState extends State<PageSwitcher> {
   AppMenuDestinationsID? selectedDestination;
   final allDestinations = getAllDestinations();
+  ClipboardImportListener? _clipboard;
 
   @override
   void initState() {
     super.initState();
+
+    if (NotificationDiagnostics.isSupported) {
+      _clipboard = ClipboardImportListener(
+        (purchase) async => purchaseBannerKey.currentState?.show(purchase),
+      );
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(WhatsNewService.instance.showSheetIfNewMinorVersion());
@@ -47,6 +56,7 @@ class PageSwitcherState extends State<PageSwitcher> {
 
   @override
   void dispose() {
+    _clipboard?.dispose();
     HomeWidgetService.instance.stopListeningToActions();
     super.dispose();
   }

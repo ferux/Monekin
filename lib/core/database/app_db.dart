@@ -229,6 +229,9 @@ class AppDB extends _$AppDB {
       'FROM ferux_accounts LIMIT 0',
     ).get();
     await customSelect(
+      'SELECT account_id, position, card_last_four FROM ferux_card_aliases LIMIT 0',
+    ).get();
+    await customSelect(
       'SELECT tag_id, start_date, end_date FROM ferux_vacations LIMIT 0',
     ).get();
     await customSelect(
