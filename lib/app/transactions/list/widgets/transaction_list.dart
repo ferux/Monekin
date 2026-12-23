@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_date_separator.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_tile.dart';
@@ -59,6 +61,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   late ScrollController listScrollController;
   int currentPage = 1;
   final _collapsed = <String>{};
+  bool _returningFromHistory = false;
 
   Widget _buildRow(TransactionRow row) {
     final id = row.transaction.id;
@@ -270,10 +273,10 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   }) {
     const centerKey = ValueKey('center-list');
 
-    return CustomScrollView(
+    final list = CustomScrollView(
       controller: listScrollController,
       center: centerKey,
-      physics: const BouncingScrollPhysics(),
+      physics: _UpcomingScrollPhysics(() => _returningFromHistory),
       slivers: [
         if (upcoming.isNotEmpty)
           SliverPadding(
@@ -322,7 +325,10 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             delegate: SliverChildBuilderDelegate((context, index) {
               if (upcoming.isNotEmpty) {
                 if (index == 0) {
-                  return _UpcomingTransactionsBanner(count: upcomingCount);
+                  return _UpcomingTransactionsBanner(
+                    count: upcomingCount,
+                    bottomPadding: widget.listPadding?.bottom ?? 0,
+                  );
                 }
                 index = index - 1;
               }
@@ -362,43 +368,141 @@ class TransactionListComponentState extends State<TransactionListComponent> {
         ),
       ],
     );
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth != 0) return false;
+
+        // A drag and its fling share one scroll start. Only the next gesture
+        // at the anchor can reveal the sliver above it.
+        if (notification is ScrollStartNotification) {
+          _returningFromHistory =
+              notification.dragDetails != null &&
+              notification.metrics.pixels > 0;
+        } else if (notification is ScrollUpdateNotification &&
+            notification.dragDetails != null &&
+            notification.metrics.pixels > 0) {
+          _returningFromHistory = true;
+        }
+        return false;
+      },
+      child: list,
+    );
+  }
+}
+
+class _UpcomingScrollPhysics extends BouncingScrollPhysics {
+  const _UpcomingScrollPhysics(this.returningFromHistory, {super.parent});
+
+  final bool Function() returningFromHistory;
+
+  @override
+  _UpcomingScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _UpcomingScrollPhysics(
+        returningFromHistory,
+        parent: buildParent(ancestor),
+      );
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    if (position.minScrollExtent < 0 &&
+        position.pixels >= 0 &&
+        value < 0 &&
+        returningFromHistory()) {
+      return value;
+    }
+
+    return super.applyBoundaryConditions(position, value);
   }
 }
 
 class _UpcomingTransactionsBanner extends StatelessWidget {
-  const _UpcomingTransactionsBanner({required this.count});
+  const _UpcomingTransactionsBanner({
+    required this.count,
+    required this.bottomPadding,
+  });
 
   final int count;
+  final double bottomPadding;
+
+  Future<void> _toggleUpcoming(
+    BuildContext context,
+    ScrollPosition position,
+  ) async {
+    // Keep the entire tap target above the floating action button, even
+    // when the upcoming section is taller than the viewport.
+    final available = math.max(
+      0.0,
+      position.viewportDimension - context.size!.height - bottomPadding,
+    );
+    final target = position.pixels < 0
+        ? 0.0
+        : math.max(position.minScrollExtent, -available);
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      position.jumpTo(target);
+      return;
+    }
+
+    await position.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = Translations.of(context);
+    final position = Scrollable.of(context).position;
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
 
-    final arrowUpIcon = Icon(
-      Icons.keyboard_arrow_up_rounded,
-      size: 16,
-      color: Theme.of(context).colorScheme.primary,
-    );
+    return ListenableBuilder(
+      listenable: position,
+      child: Text(
+        t.transaction.list.upcoming(n: count),
+        textAlign: TextAlign.center,
+        style: theme.textTheme.labelLarge?.copyWith(color: primary),
+      ),
+      builder: (_, label) {
+        final expanded = position.pixels < 0;
+        final arrow = Icon(
+          expanded
+              ? Icons.keyboard_arrow_down_rounded
+              : Icons.keyboard_arrow_up_rounded,
+          size: 16,
+          color: primary,
+        );
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      margin: const EdgeInsets.only(top: 2),
-      color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          arrowUpIcon,
-          const Spacer(),
-          Text(
-            t.transaction.list.upcoming(n: count),
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
+        return Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Semantics(
+            button: true,
+            expanded: expanded,
+            child: Material(
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.3),
+              child: InkWell(
+                onTap: () => _toggleUpcoming(context, position),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      arrow,
+                      Expanded(child: label!),
+                      arrow,
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
-          const Spacer(),
-          arrowUpIcon,
-        ],
-      ),
+        );
+      },
     );
   }
 }
