@@ -67,7 +67,9 @@ class _LinkActions extends StatelessWidget {
             onPressed: () => open(
               TransactionFormPage(
                 mode: TransactionType.expense,
-                fromAccount: transaction.account,
+                fromAccount: transaction.account.isSaving
+                    ? null
+                    : transaction.account,
                 parentTransaction: transaction,
               ),
             ),

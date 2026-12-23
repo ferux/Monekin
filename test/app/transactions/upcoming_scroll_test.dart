@@ -6,21 +6,25 @@ import 'package:monekin/core/presentation/app_colors.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
-import 'transaction_groups_test.dart' show expense;
+import 'transaction_groups_test.dart' show expense, usd;
 
 // Supply the two query results directly so the test drives the real slivers
 // and gestures without waiting for SQLite or the device clock.
 class _Ledger extends TransactionListComponent {
-  const _Ledger({required super.scrollController, required this.upcomingCount})
-    : super(
-        filters: const TransactionFilterSet(),
-        isScrollable: true,
-        showGroupDivider: false,
-        listPadding: const EdgeInsets.only(bottom: 64),
-        onEmptyList: const SizedBox.shrink(),
-      );
+  const _Ledger({
+    required super.scrollController,
+    required this.upcomingCount,
+    this.groupSize = 0,
+  }) : super(
+         filters: const TransactionFilterSet(),
+         isScrollable: true,
+         showGroupDivider: false,
+         listPadding: const EdgeInsets.only(bottom: 64),
+         onEmptyList: const SizedBox.shrink(),
+       );
 
   final int upcomingCount;
+  final int groupSize;
 
   @override
   TransactionListComponentState createState() => _LedgerState();
@@ -30,6 +34,27 @@ class _LedgerState extends TransactionListComponentState {
   @override
   Widget build(BuildContext context) {
     final count = (widget as _Ledger).upcomingCount;
+    final size = (widget as _Ledger).groupSize;
+    if (size > 0) {
+      final children = List.generate(size - 1, (i) => expense('Tips $i', 1));
+      final limit = currentPage * widget.limit;
+      final group = TransactionGroup(
+        children: children,
+        nestedIds: children.take(limit - 1).map((child) => child.id).toSet(),
+        totals: {usd: -size.toDouble()},
+        estimated: false,
+        days: 1,
+      );
+      return buildSplittedList(
+        upcoming: const [],
+        upcomingCount: 0,
+        settled: [
+          TransactionRow(expense('Parent', 1), group: group),
+          if (limit > size) TransactionRow(expense('Earlier', 50)),
+        ],
+      );
+    }
+
     return buildSplittedList(
       upcomingCount: count,
       upcoming: List.generate(
@@ -52,6 +77,7 @@ void main() {
   Future<void> openLedger(
     WidgetTester tester, {
     int count = 3,
+    int groupSize = 0,
     bool reduceMotion = false,
   }) async {
     controller = ScrollController();
@@ -73,6 +99,7 @@ void main() {
                 child: _Ledger(
                   scrollController: controller,
                   upcomingCount: count,
+                  groupSize: groupSize,
                 ),
               ),
             ),
@@ -82,6 +109,16 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('collapsing two full pages reveals the next payment', (
+    tester,
+  ) async {
+    await openLedger(tester, count: 0, groupSize: 80);
+    await tester.tap(find.text('Group total'));
+    await tester.pumpAndSettle();
+    expect(find.text('Earlier').hitTestable(), findsOneWidget);
+    expect(tester.state<_LedgerState>(find.byType(_Ledger)).currentPage, 3);
+  });
 
   testWidgets('a drag from history stops at the header until a new gesture', (
     tester,

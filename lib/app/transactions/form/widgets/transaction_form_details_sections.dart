@@ -36,7 +36,16 @@ class TransactionFormDetailsSections extends StatelessWidget {
       ),
 
       const TransactionDateSelector(),
-      if (c.parentTransaction == null) const TransactionRecurrencySelector(),
+      if (c.editHasLinks case final links?)
+        StreamBuilder<bool>(
+          stream: links,
+          builder: (_, state) =>
+              state.data == false || c.recurrentRule.isRecurrent
+              ? const TransactionRecurrencySelector()
+              : const SizedBox.shrink(),
+        )
+      else if (c.parentTransaction == null)
+        const TransactionRecurrencySelector(),
       const TransactionStatusSelector(),
     ];
 

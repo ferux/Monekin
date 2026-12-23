@@ -156,6 +156,8 @@
     "link_existing": "Link existing",
     "unlink": "Unlink",
     "unlinked": "Transaction unlinked",
+    "unlink_before_repeat": "Unlink this transaction before making it recurring.",
+    "savings_transfer_only": "Choose a spending account. Savings accounts only allow transfers.",
     "heading": "Linked transactions ({{count}})",
     "group_total": "Group total",
     "all_linked": "All linked",

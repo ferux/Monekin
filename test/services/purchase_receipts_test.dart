@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,7 @@ import 'package:monekin/core/database/services/user-setting/user_setting_service
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 
@@ -166,6 +168,82 @@ void main() {
     expect(original.effectiveRate(double.nan), isNull);
     expect(receipt().effectiveRate(-2000), isNull);
   });
+
+  test(
+    'a linked posting on either side cannot become a recurring template',
+    () async {
+      final parent = expense();
+      final child = expense().copyWith(id: 'child');
+      await service.insertTransaction(parent);
+      await service.insertTransaction(child);
+      await service.linkTransactions(parent.id, [child.id]);
+      for (final tx in [parent, child]) {
+        await expectLater(
+          service.saveTransactionWithDetails(
+            tx.copyWith(
+              intervalPeriod: const Value(Periodicity.month),
+              intervalEach: const Value(1),
+            ),
+            isEdit: true,
+            tagIds: [],
+          ),
+          throwsA(isA<LinkedRecurrenceException>()),
+        );
+        expect(
+          (await service.getTransactionById(tx.id).first)!
+              .recurrentInfo
+              .isNoRecurrent,
+          isTrue,
+        );
+      }
+      await service.unlinkTransaction(parent.id, child.id);
+      await service.updateTransaction(
+        child.copyWith(
+          intervalPeriod: const Value(Periodicity.month),
+          intervalEach: const Value(1),
+        ),
+      );
+      expect(
+        (await service.getTransactionById(child.id).first)!
+            .recurrentInfo
+            .isRecurrent,
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'savings accounts allow transfers but cannot fund linked expenses',
+    () async {
+      final wallet = (await db.select(db.accounts).get()).single;
+      await db
+          .into(db.accounts)
+          .insert(wallet.copyWith(id: 'save', name: 'Savings', isSaving: true));
+      await service.saveTransactionWithDetails(
+        TransactionInDB(
+          id: 'moving',
+          accountID: 'save',
+          receivingAccountID: 'account',
+          type: TransactionType.transfer,
+          date: DateTime(2026, 12, 1),
+          value: 20,
+          isHidden: false,
+        ),
+        isEdit: false,
+        tagIds: [],
+      );
+      await expectLater(
+        service.saveTransactionWithDetails(
+          expense(charge: 5).copyWith(accountID: 'save'),
+          isEdit: false,
+          tagIds: [],
+          parentId: 'moving',
+        ),
+        throwsA(isA<SavingsAccountException>()),
+      );
+      expect((await service.getTransactions().first).single.id, 'moving');
+    },
+  );
 
   test('groups preserve debits, filters, dates and the cash ledger', () async {
     final dinner = expense(charge: 50);

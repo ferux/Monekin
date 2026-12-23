@@ -63,14 +63,17 @@ class TransactionService {
     return toReturn;
   }
 
-  Future<int> updateTransaction(TransactionInDB transaction) async {
-    final toReturn = await db.update(db.transactions).replace(transaction);
+  Future<int> updateTransaction(TransactionInDB transaction) {
+    return db.transaction(() async {
+      if (transaction.intervalPeriod != null &&
+          await hasLinks(transaction.id).getSingle()) {
+        throw const LinkedRecurrenceException();
+      }
 
-    // To update the getAccountsData() function results
-    // TODO: Check why we need this. The function already listen to changes in the transactions table
-    db.markTablesUpdated([db.accounts]);
-
-    return toReturn ? 1 : 0;
+      final updated = await db.update(db.transactions).replace(transaction);
+      db.markTablesUpdated([db.accounts]);
+      return updated ? 1 : 0;
+    });
   }
 
   Future<void> saveTransactionWithDetails(
@@ -81,18 +84,20 @@ class TransactionService {
     String? parentId,
   }) {
     return db.transaction(() async {
-      if (purchaseReceipt != null) {
+      if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
         final account =
             await (db.select(
                   db.accounts,
                 )..where((account) => account.id.equals(transaction.accountID)))
                 .getSingle();
-        if (transaction.type != TransactionType.expense ||
-            !transaction.value.isFinite ||
-            transaction.value >= 0 ||
-            !purchaseReceipt.amount.isFinite ||
-            purchaseReceipt.amount <= 0 ||
-            purchaseReceipt.currency.code == account.currencyId) {
+        if (account.isSaving) throw const SavingsAccountException();
+        if (purchaseReceipt != null &&
+            (transaction.type != TransactionType.expense ||
+                !transaction.value.isFinite ||
+                transaction.value >= 0 ||
+                !purchaseReceipt.amount.isFinite ||
+                purchaseReceipt.amount <= 0 ||
+                purchaseReceipt.currency.code == account.currencyId)) {
           throw ArgumentError('Invalid foreign-currency expense');
         }
       }

@@ -24,7 +24,24 @@ class TransactionGroup {
   final int days;
 }
 
+class LinkedRecurrenceException implements Exception {
+  const LinkedRecurrenceException();
+}
+
+class SavingsAccountException implements Exception {
+  const SavingsAccountException();
+}
+
 extension TransactionLinks on TransactionService {
+  Selectable<bool> hasLinks(String id) => db
+      .customSelect(
+        'SELECT EXISTS (SELECT 1 FROM ferux_transaction_links '
+        'WHERE child_id = ?1 OR parent_id = ?1) AS linked',
+        variables: [Variable.withString(id)],
+        readsFrom: {db.transactions},
+      )
+      .map((row) => row.read<bool>('linked'));
+
   Future<void> linkTransactions(String parentId, Iterable<String> childIds) {
     final ids = childIds.toSet();
     if (ids.isEmpty || ids.contains(parentId)) {

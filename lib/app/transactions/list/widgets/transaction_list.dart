@@ -82,12 +82,27 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     );
   }
 
-  // A collapsed group can consume an entire page of raw transactions.
+  int _loadedCount = 0;
+  bool _checkingViewport = false;
+  bool get _hasFullPage =>
+      widget.limit > 0 && _loadedCount >= widget.limit * currentPage;
+
+  // A collapsed group can consume several full pages of transactions.
+  void _pageLoaded(List<TransactionRow> rows) {
+    _loadedCount = rows.fold<int>(
+      0,
+      (count, row) => count + 1 + (row.group?.nestedIds.length ?? 0),
+    );
+    if (_collapsed.isNotEmpty) _fillViewport();
+  }
+
   void _fillViewport() {
-    if (!widget.isScrollable) return;
+    if (!widget.isScrollable || _checkingViewport || !_hasFullPage) return;
+    _checkingViewport = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingViewport = false;
       if (!mounted || !listScrollController.hasClients) return;
-      if (listScrollController.position.maxScrollExtent == 0) {
+      if (_hasFullPage && listScrollController.position.maxScrollExtent == 0) {
         setState(() => currentPage++);
       }
     });
@@ -99,22 +114,21 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
     listScrollController = widget.scrollController ?? ScrollController();
 
-    listScrollController.addListener(() {
-      final scrollPosition = listScrollController.position;
+    listScrollController.addListener(_loadMore);
+  }
 
-      if (listScrollController.offset >= scrollPosition.maxScrollExtent &&
-          !scrollPosition.outOfRange) {
-        currentPage += 1;
-
-        if (mounted) {
-          setState(() {});
-        }
-      }
-    });
+  void _loadMore() {
+    final position = listScrollController.position;
+    if (_hasFullPage &&
+        position.pixels >= position.maxScrollExtent &&
+        !position.outOfRange) {
+      setState(() => currentPage++);
+    }
   }
 
   @override
   void dispose() {
+    listScrollController.removeListener(_loadMore);
     if (widget.scrollController == null) {
       listScrollController.dispose();
     }
@@ -216,6 +230,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   }
 
   Widget buildFlatList(List<TransactionRow> transactions) {
+    _pageLoaded(transactions);
     return ListView.separated(
       physics: widget.isScrollable
           ? null
@@ -272,6 +287,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     required int upcomingCount,
   }) {
     const centerKey = ValueKey('center-list');
+    _pageLoaded(settled);
 
     final list = CustomScrollView(
       controller: listScrollController,
