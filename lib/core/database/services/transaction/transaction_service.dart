@@ -1,9 +1,11 @@
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/material.dart' show DateUtils;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -14,6 +16,8 @@ import 'package:monekin/core/presentation/widgets/transaction_filter/transaction
 import 'package:rxdart/rxdart.dart';
 
 import '../../../models/transaction/transaction_type.enum.dart';
+
+part 'transaction_links.dart';
 
 class TransactionQueryStatResult {
   int numberOfRes;
@@ -39,14 +43,16 @@ typedef TransactionQueryOrderBy =
 class TransactionService {
   final AppDB db;
 
-  TransactionService._(this.db);
+  TransactionService._(this.db) : _rates = ExchangeRateService.instance;
+  final ExchangeRateService _rates;
   static final TransactionService instance = TransactionService._(
     AppDB.instance,
   );
 
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
-  TransactionService.forTesting(this.db);
+  TransactionService.forTesting(this.db)
+    : _rates = ExchangeRateService.forDatabase(db);
 
   Future<int> insertTransaction(TransactionInDB transaction) async {
     final toReturn = await db.into(db.transactions).insert(transaction);
@@ -72,6 +78,7 @@ class TransactionService {
     required bool isEdit,
     required List<String> tagIds,
     PurchaseReceipt? purchaseReceipt,
+    String? parentId,
   }) {
     return db.transaction(() async {
       if (purchaseReceipt != null) {
@@ -99,6 +106,9 @@ class TransactionService {
         )..where((tag) => tag.transactionID.equals(transaction.id))).go();
       } else {
         await insertTransaction(transaction);
+        if (parentId != null) {
+          await linkTransactions(parentId, [transaction.id]);
+        }
       }
 
       await db.batch((batch) {
@@ -162,6 +172,13 @@ class TransactionService {
     )..where((tbl) => tbl.id.equals(transactionId))).getSingleOrNull();
 
     final n = await db.transaction(() async {
+      await db.customUpdate(
+        'DELETE FROM ferux_transaction_links WHERE child_id = ? OR parent_id = ?',
+        variables: [
+          Variable.withString(transactionId),
+          Variable.withString(transactionId),
+        ],
+      );
       await db.customUpdate(
         'DELETE FROM ferux_transactions WHERE transaction_id = ?',
         variables: [Variable.withString(transactionId)],

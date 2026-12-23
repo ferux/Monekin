@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/app/transactions/details/transaction_details.page.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
+import 'package:monekin/app/transactions/widgets/purchase_rate.dart';
 import 'package:monekin/core/database/services/user-setting/enum/transaction-swipe-actions.enum.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/extensions/color.extensions.dart';
@@ -120,25 +121,28 @@ class TransactionListTile extends StatelessWidget {
     if (receipt == null || showPeriodicityInfo) return amount;
 
     final t = Translations.of(context).ferux_fx;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (receipt.estimatedCharge)
-          Row(
+    final charge = receipt.estimatedCharge
+        ? Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Tooltip(message: t.estimated_charge, child: const Text('≈')),
               Flexible(child: amount),
             ],
           )
-        else
-          amount,
-        CurrencyDisplayer(
-          amountToConvert: receipt.amount,
-          currency: receipt.currency.copyWith(symbol: receipt.currency.code),
-          integerStyle: theme.textTheme.labelSmall!,
-        ),
+        : amount;
+    if (!tableLayout) return charge;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        charge,
+        PurchaseAmount(receipt, style: theme.textTheme.labelSmall),
+        if (!receipt.estimatedCharge)
+          DefaultTextStyle(
+            style: theme.textTheme.labelSmall!,
+            child: PurchaseRate(transaction),
+          ),
       ],
     );
   }
@@ -523,6 +527,9 @@ class TransactionListTile extends StatelessWidget {
                         ),
                     ],
                   ),
+                  if (!showPeriodicityInfo &&
+                      transaction.purchaseReceipt != null)
+                    _receiptLine(context),
                   if (transaction.notes.isNotNullNorEmpty)
                     Text(
                       transaction.notes!,
@@ -679,6 +686,21 @@ class TransactionListTile extends StatelessWidget {
         return false;
       },
       child: tileContent,
+    );
+  }
+
+  Widget _receiptLine(BuildContext context) {
+    final receipt = transaction.purchaseReceipt!;
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        PurchaseAmount(receipt),
+        if (receipt.estimatedCharge)
+          Text(Translations.of(context).ferux_fx.estimated_charge)
+        else
+          PurchaseRate(transaction),
+      ],
     );
   }
 

@@ -54,6 +54,7 @@ class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
     MoneyTransaction? transactionToEdit,
+    this.parentTransaction,
     Account? fromAccount,
     this.expensePrefill,
     Account? toAccount,
@@ -76,6 +77,7 @@ class TransactionFormController extends ChangeNotifier {
 
   final TransactionType? _mode;
   final MoneyTransaction? _transactionToEdit;
+  final MoneyTransaction? parentTransaction;
   final Account? _prefillFromAccount;
   final ExpensePrefill? expensePrefill;
   final Account? _prefillToAccount;
@@ -822,6 +824,12 @@ class TransactionFormController extends ChangeNotifier {
       }
     }
 
+    if (parentTransaction != null) {
+      date = parentTransaction!.date;
+      _safeNotify();
+      return;
+    }
+
     String? categoryIdToLoad;
     if (useLast(TransactionFormField.category)) {
       categoryIdToLoad = lastTr!.transaction.categoryID;
@@ -1033,6 +1041,7 @@ class TransactionFormController extends ChangeNotifier {
         isEdit: isEditMode,
         tagIds: tagIds,
         purchaseReceipt: purchaseReceipt,
+        parentId: parentTransaction?.id,
       );
 
       if (!isEditMode) {

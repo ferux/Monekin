@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -85,6 +86,183 @@ void main() {
   });
 
   tearDown(() => db.close());
+
+  test('link changes refresh the parent without editing its debit', () async {
+    await service.insertTransaction(expense());
+    await service.insertTransaction(expense(charge: 50).copyWith(id: 'extra'));
+    final stream = StreamIterator(
+      service
+          .getTransactionById('expense')
+          .asyncMap(
+            (tx) async => (await service.rowsWithLinks([tx!])).single.group,
+          ),
+    );
+    addTearDown(stream.cancel);
+    expect(await stream.moveNext(), isTrue);
+    expect(stream.current, isNull);
+
+    await service.linkTransactions('expense', ['extra']);
+    expect(await stream.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+    expect(stream.current!.totals.values.single, -2050);
+    await service.deleteTransaction('extra');
+    expect(await stream.moveNext().timeout(const Duration(seconds: 3)), isTrue);
+    expect(stream.current, isNull);
+  });
+
+  test('mixed currency groups use dated rates and preserve separate amounts when missing', () async {
+    final account = (await db.select(db.accounts).get()).single;
+    await db
+        .into(db.accounts)
+        .insert(account.copyWith(id: 'eur', name: 'Euro', currencyId: 'EUR'));
+    await db
+        .into(db.userSettings)
+        .insert(
+          const UserSetting(
+            settingKey: SettingKey.preferredCurrency,
+            settingValue: 'RUB',
+          ),
+        );
+    await service.insertTransaction(expense());
+    await service.insertTransaction(
+      expense(charge: 5).copyWith(id: 'extra', accountID: 'eur'),
+    );
+    await service.linkTransactions('expense', ['extra']);
+
+    final tx = (await service.getTransactionById('expense').first)!;
+    final initial = (await service.rowsWithLinks([tx])).single.group!;
+    expect(initial.totals.values, unorderedEquals([-2000, -5]));
+    for (final (day, rate) in [(18, 100.0), (20, 120.0)]) {
+      await db
+          .into(db.exchangeRates)
+          .insert(
+            ExchangeRateInDB(
+              id: 'eur-$day',
+              currencyCode: 'EUR',
+              date: DateTime(2026, 12, day),
+              exchangeRate: rate,
+            ),
+          );
+    }
+
+    final converted = (await service.rowsWithLinks([tx])).single.group!;
+    expect(converted.totals.values.single, -2500);
+    expect(converted.estimated, isTrue);
+  });
+
+  test('effective rate uses the confirmed debit per unit of receipt', () {
+    final original = PurchaseReceipt(
+      amount: 10,
+      currency: euro,
+      estimatedCharge: false,
+    );
+    expect(original.effectiveRate(-11), 1.1);
+    const inverse = PurchaseRateDirection.indirect;
+    expect(original.effectiveRate(-11, direction: inverse), 10 / 11);
+    expect(original.effectiveRate(-3, direction: inverse), 10 / 3);
+    expect(original.effectiveRate(0, direction: inverse), isNull);
+    expect(receipt().effectiveRate(-2000, direction: inverse), isNull);
+    expect(original.effectiveRate(-10.25), 1.025);
+    expect(original.effectiveRate(0), isNull);
+    expect(original.effectiveRate(double.nan), isNull);
+    expect(receipt().effectiveRate(-2000), isNull);
+  });
+
+  test('groups preserve debits, filters, dates and the cash ledger', () async {
+    final dinner = expense(charge: 50);
+    await service.insertTransaction(dinner);
+    await service.saveTransactionWithDetails(
+      dinner.copyWith(id: 'tips', value: -5),
+      isEdit: false,
+      tagIds: [],
+      parentId: dinner.id,
+    );
+    await service.insertTransaction(
+      dinner.copyWith(
+        id: 'taxi',
+        value: -3,
+        date: dinner.date.add(const Duration(days: 1)),
+      ),
+    );
+    await service.linkTransactions(dinner.id, ['taxi']);
+
+    final page = await service.getTransactions().first;
+    final rows = await service.rowsWithLinks(page);
+    expect(rows.length, 2);
+    final main = rows.singleWhere((r) => r.transaction.id == dinner.id);
+    expect(main.transaction.value, -50);
+    expect(main.group!.totals.values.single, -58);
+    expect(main.group!.days, 2);
+    expect(main.group!.nestedIds, {'tips'});
+    expect(rows.first.parent?.id, dinner.id);
+    final tips = page.singleWhere((t) => t.id == 'tips');
+    expect((await service.rowsWithLinks([tips])).single.parent?.id, dinner.id);
+    expect(
+      (await service.rowsWithLinks([main.transaction]))
+          .single
+          .group!
+          .totals
+          .values
+          .single,
+      -58,
+    );
+    expect(
+      await service
+          .getTransactionsValueBalance(convertToPreferredCurrency: false)
+          .first,
+      -58,
+    );
+
+    await service.unlinkTransaction(dinner.id, 'taxi');
+    final updated = await service.rowsWithLinks(page);
+    expect(
+      updated.singleWhere((r) => r.group != null).group!.totals.values.single,
+      -55,
+    );
+    await service.deleteTransaction(dinner.id);
+    final remaining = await service.rowsWithLinks(
+      await service.getTransactions().first,
+    );
+    expect(remaining.map((row) => row.transaction.id), ['taxi', 'tips']);
+    expect(remaining.last.parent, isNull);
+  });
+
+  test(
+    'depth, conflicting parents and lost parent roll back the whole request',
+    () async {
+      for (final id in ['a', 'b', 'c', 'd']) {
+        await service.insertTransaction(expense().copyWith(id: id));
+      }
+      await service.linkTransactions('a', ['b']);
+      await expectLater(
+        service.linkTransactions('b', ['c']),
+        throwsA(anything),
+      );
+      await expectLater(
+        service.linkTransactions('c', ['a']),
+        throwsA(anything),
+      );
+      await expectLater(
+        service.linkTransactions('c', ['d', 'b']),
+        throwsA(anything),
+      );
+      expect(
+        (await service.linkCandidates('a', '', 20).first)
+            .map((tx) => tx.id)
+            .toSet(),
+        {'c', 'd'},
+      );
+      await expectLater(
+        service.saveTransactionWithDetails(
+          expense(),
+          isEdit: false,
+          tagIds: ['shopping'],
+          parentId: 'missing',
+        ),
+        throwsStateError,
+      );
+      expect(await service.getTransactionById('expense').first, isNull);
+    },
+  );
 
   test('list and detail show the stored purchase and account charge', () async {
     await service.saveTransactionWithDetails(

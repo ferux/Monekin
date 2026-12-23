@@ -130,6 +130,12 @@
     "csv_preview_error": "Couldn't prepare the CSV preview"
   },
   "FERUX_FX": {
+    "effective_rate": "Effective rate",
+    "rate_direction": "Exchange rate direction",
+    "rate_example": "10 EUR purchase · 11 USD charge\n{{rate}}",
+    "direct": "Direct",
+    "indirect": "Indirect",
+    "direction_save_error": "Couldn’t save the exchange rate direction. Try again.",
     "account_charge": "Account charge",
     "add_purchase_currency": "Add purchase currency",
     "confirm_charge": "Confirm charge",
@@ -140,6 +146,27 @@
     "estimated_charge": "Estimated account charge",
     "purchase_amount": "Purchase amount",
     "remove_purchase_currency": "Remove purchase currency"
+  },
+  "FERUX_LINKS": {
+    "link": "Link",
+    "link_to": "Link to {{name}}",
+    "linked_to": "Linked to",
+    "linked_to_name": "Linked to {{name}}",
+    "create_new": "Create new",
+    "link_existing": "Link existing",
+    "unlink": "Unlink",
+    "unlinked": "Transaction unlinked",
+    "heading": "Linked transactions ({{count}})",
+    "group_total": "Group total",
+    "all_linked": "All linked",
+    "linked_count": "{{count}} linked",
+    "days": "{{count}} days",
+    "link_count": {
+      "one": "Link 1 transaction",
+      "other": "Link {{n}} transactions"
+    },
+    "save_error": "Couldn’t update links. Check the selected transactions and try again.",
+    "load_error": "Couldn’t load transactions. Try again."
   },
   "FERUX_PORTFOLIO": {
     "edit_positions": "Edit positions",

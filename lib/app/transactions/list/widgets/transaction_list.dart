@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_date_separator.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_tile.dart';
+import 'package:monekin/app/transactions/widgets/transaction_group.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
@@ -57,6 +58,37 @@ class TransactionListComponent extends StatefulWidget {
 class TransactionListComponentState extends State<TransactionListComponent> {
   late ScrollController listScrollController;
   int currentPage = 1;
+  final _collapsed = <String>{};
+
+  Widget _buildRow(TransactionRow row) {
+    final id = row.transaction.id;
+    return StatefulBuilder(
+      key: ValueKey(id),
+      builder: (context, update) => LinkedLedgerRow(
+        row: row,
+        tile: buildTile,
+        filtered: widget.filters.hasFilter,
+        collapsed: _collapsed.contains(id),
+        toggle: () {
+          update(() {
+            if (!_collapsed.remove(id)) _collapsed.add(id);
+          });
+          if (_collapsed.contains(id)) _fillViewport();
+        },
+      ),
+    );
+  }
+
+  // A collapsed group can consume an entire page of raw transactions.
+  void _fillViewport() {
+    if (!widget.isScrollable) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !listScrollController.hasClients) return;
+      if (listScrollController.position.maxScrollExtent == 0) {
+        setState(() => currentPage++);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -104,12 +136,19 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   Widget build(BuildContext context) {
     if (!widget.isScrollable || !widget.separateUpcoming) {
       return StreamBuilder(
-        stream: TransactionService.instance.getTransactions(
-          filters: widget.filters,
-          limit: widget.limit * currentPage,
-          orderBy: widget.orderBy,
-        ),
+        stream: TransactionService.instance
+            .getTransactions(
+              filters: widget.filters,
+              limit: widget.limit * currentPage,
+              orderBy: widget.orderBy,
+            )
+            .asyncMap(TransactionService.instance.rowsWithLinks),
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(Translations.of(context).ferux_links.load_error),
+            );
+          }
           if (!snapshot.hasData) {
             return widget.onLoading;
           }
@@ -124,36 +163,56 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     }
 
     return StreamBuilder(
-      stream: Rx.combineLatest2(
-        TransactionService.instance.getTransactionsBySettlement(
-          settled: false,
-          filters: widget.filters,
-        ),
-        TransactionService.instance.getTransactionsBySettlement(
-          settled: true,
-          filters: widget.filters,
-          orderBy: widget.orderBy,
-          limit: widget.limit * currentPage,
-        ),
-        (upcoming, settled) => (upcoming: upcoming, settled: settled),
-      ),
+      stream:
+          Rx.combineLatest2(
+            TransactionService.instance.getTransactionsBySettlement(
+              settled: false,
+              filters: widget.filters,
+            ),
+            TransactionService.instance.getTransactionsBySettlement(
+              settled: true,
+              filters: widget.filters,
+              orderBy: widget.orderBy,
+              limit: widget.limit * currentPage,
+            ),
+            (upcoming, settled) => (upcoming: upcoming, settled: settled),
+          ).asyncMap(
+            (page) async => (
+              upcoming: await TransactionService.instance.rowsWithLinks(
+                page.upcoming,
+              ),
+              settled: await TransactionService.instance.rowsWithLinks(
+                page.settled,
+              ),
+              count: page.upcoming.length,
+            ),
+          ),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Text(Translations.of(context).ferux_links.load_error),
+          );
+        }
         if (!snapshot.hasData) {
           return widget.onLoading;
         }
 
-        final (:upcoming, :settled) = snapshot.data!;
+        final (:upcoming, :settled, :count) = snapshot.data!;
 
         if (upcoming.isEmpty && settled.isEmpty) {
           return widget.onEmptyList;
         }
 
-        return buildSplittedList(upcoming: upcoming, settled: settled);
+        return buildSplittedList(
+          upcoming: upcoming,
+          settled: settled,
+          upcomingCount: count,
+        );
       },
     );
   }
 
-  Widget buildFlatList(List<MoneyTransaction> transactions) {
+  Widget buildFlatList(List<TransactionRow> transactions) {
     return ListView.separated(
       physics: widget.isScrollable
           ? null
@@ -168,12 +227,12 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
           return TransactionListDateSeparator(
             filters: widget.filters,
-            date: transactions[0].date,
+            date: transactions[0].transaction.date,
           );
         }
 
         final transaction = transactions[index - 1];
-        return buildTile(transaction);
+        return _buildRow(transaction);
       },
       separatorBuilder: (context, index) {
         if (index == 0 || index >= transactions.length) {
@@ -183,8 +242,8 @@ class TransactionListComponentState extends State<TransactionListComponent> {
         if (!widget.showGroupDivider ||
             index >= 1 &&
                 DateUtils.isSameDay(
-                  transactions[index - 1].date,
-                  transactions[index].date,
+                  transactions[index - 1].transaction.date,
+                  transactions[index].transaction.date,
                 )) {
           // Separator between transactions in the same group
           return const SizedBox.shrink();
@@ -192,7 +251,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
         return TransactionListDateSeparator(
           filters: widget.filters,
-          date: transactions[index].date,
+          date: transactions[index].transaction.date,
         );
       },
     );
@@ -205,8 +264,9 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   /// [upcoming] must be sorted oldest-first: within a sliver placed before the
   /// anchor, the child at index 0 is the one laid out closest to it.
   Widget buildSplittedList({
-    required List<MoneyTransaction> upcoming,
-    required List<MoneyTransaction> settled,
+    required List<TransactionRow> upcoming,
+    required List<TransactionRow> settled,
+    required int upcomingCount,
   }) {
     const centerKey = ValueKey('center-list');
 
@@ -222,14 +282,14 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                 : EdgeInsets.zero,
             sliver: SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
-                final transaction = upcoming[index];
+                final transaction = upcoming[index].transaction;
 
                 bool showHeader = false;
                 if (widget.showGroupDivider) {
                   if (index == upcoming.length - 1) {
                     showHeader = true;
                   } else {
-                    final nextTransaction = upcoming[index + 1];
+                    final nextTransaction = upcoming[index + 1].transaction;
                     if (!DateUtils.isSameDay(
                       transaction.date,
                       nextTransaction.date,
@@ -247,7 +307,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                         filters: widget.filters,
                         date: transaction.date,
                       ),
-                    Opacity(opacity: 0.5, child: buildTile(transaction)),
+                    Opacity(opacity: 0.5, child: _buildRow(upcoming[index])),
                   ],
                 );
               }, childCount: upcoming.length),
@@ -262,21 +322,21 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             delegate: SliverChildBuilderDelegate((context, index) {
               if (upcoming.isNotEmpty) {
                 if (index == 0) {
-                  return _UpcomingTransactionsBanner(count: upcoming.length);
+                  return _UpcomingTransactionsBanner(count: upcomingCount);
                 }
                 index = index - 1;
               }
 
               if (index >= settled.length) return null;
 
-              final transaction = settled[index];
+              final transaction = settled[index].transaction;
 
               bool showHeader = false;
               if (widget.showGroupDivider) {
                 if (index == 0) {
                   showHeader = true;
                 } else {
-                  final prevTransaction = settled[index - 1];
+                  final prevTransaction = settled[index - 1].transaction;
                   if (!DateUtils.isSameDay(
                     transaction.date,
                     prevTransaction.date,
@@ -294,7 +354,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                       filters: widget.filters,
                       date: transaction.date,
                     ),
-                  buildTile(transaction),
+                  _buildRow(settled[index]),
                 ],
               );
             }, childCount: settled.length + (upcoming.isNotEmpty ? 1 : 0)),

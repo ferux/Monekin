@@ -36,7 +36,7 @@ class TransactionFormDetailsSections extends StatelessWidget {
       ),
 
       const TransactionDateSelector(),
-      const TransactionRecurrencySelector(),
+      if (c.parentTransaction == null) const TransactionRecurrencySelector(),
       const TransactionStatusSelector(),
     ];
 
