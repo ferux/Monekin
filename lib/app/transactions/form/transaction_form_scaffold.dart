@@ -48,6 +48,18 @@ class TransactionFormScaffold extends StatelessWidget {
           )
         : const TransactionFormAmountBlock();
 
+    final parent = c.parentTransaction;
+    final linkLabel = parent == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              t.ferux_links.linked_to_name(name: parent.displayName(context)),
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: scheme.primary),
+            ),
+          );
+
     final lgLeadingColumn = _paddedColumn(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: [
@@ -57,6 +69,7 @@ class TransactionFormScaffold extends StatelessWidget {
           children: [
             if (!c.isSecurityTradeInvestment)
               const TransactionFormTypeSelector(padding: EdgeInsets.zero),
+            ?linkLabel,
             amountOrDual,
           ],
         ),
@@ -76,6 +89,7 @@ class TransactionFormScaffold extends StatelessWidget {
     );
 
     final mobileScrollInner = <Widget>[
+      ?linkLabel,
       amountOrDual,
       if (!c.usesDualLegAmountLayout)
         const Padding(

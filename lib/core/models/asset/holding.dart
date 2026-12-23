@@ -1,5 +1,6 @@
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 
 /// A holding valued **as of a specific date** (time-aware): quantity, market
 /// value and cost basis are reconstructed for that date. Monetary values are in
@@ -34,8 +35,13 @@ class HoldingValuationAtDate {
 class SnapshotPosition {
   final HoldingSnapshotInDB row;
   final SecurityInDB security;
+  final SnapshotPrice? valuation;
 
-  const SnapshotPosition({required this.row, required this.security});
+  const SnapshotPosition({
+    required this.row,
+    required this.security,
+    this.valuation,
+  });
 
   double get quantity => row.quantity;
 
@@ -44,6 +50,14 @@ class SnapshotPosition {
   /// Cost basis of this position: `quantity * avgCostPrice`.
   double get cost => quantity * avgCostPrice;
 }
+
+typedef SnapshotPrice = ({
+  double price,
+  double rate,
+  String securityCurrency,
+  String accountCurrency,
+  bool inferred,
+});
 
 /// A portfolio snapshot (the complete state of an investment account on a date:
 /// its positions and its cash) together with its positions. Used by accounts
@@ -68,6 +82,27 @@ class AccountSnapshotWithPositions {
   int get positionsCount => positions.length;
 
   bool get isEmpty => positions.isEmpty;
+
+  bool get currenciesInferred =>
+      positions.any((p) => p.valuation?.inferred == true);
+
+  CurrencyInDB displayCurrency(CurrencyInDB current) {
+    final code = positions.firstOrNull?.valuation?.accountCurrency;
+    if (code == null || code == current.code) return current;
+
+    return Currency(code: code, name: code, symbol: '$code ');
+  }
+
+  double? get savedValue {
+    if (positions.isEmpty) return null;
+    var total = cash;
+    for (final position in positions) {
+      final quote = position.valuation;
+      if (quote == null) return null;
+      total += position.quantity * quote.price * quote.rate;
+    }
+    return total;
+  }
 
   /// Sum of the positions' cost basis, in each security's own currency (raw
   /// sum; convert at the call site if the account mixes currencies).

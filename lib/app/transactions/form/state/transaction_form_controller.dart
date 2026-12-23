@@ -54,6 +54,7 @@ class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
     MoneyTransaction? transactionToEdit,
+    this.parentTransaction,
     Account? fromAccount,
     this.expensePrefill,
     Account? toAccount,
@@ -76,6 +77,7 @@ class TransactionFormController extends ChangeNotifier {
 
   final TransactionType? _mode;
   final MoneyTransaction? _transactionToEdit;
+  final MoneyTransaction? parentTransaction;
   final Account? _prefillFromAccount;
   final ExpensePrefill? expensePrefill;
   final Account? _prefillToAccount;
@@ -343,6 +345,11 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   MoneyTransaction? get transactionToEdit => _transactionToEdit;
+  late final Stream<bool>? editHasLinks = _transactionToEdit == null
+      ? null
+      : TransactionService.instance
+            .hasLinks(_transactionToEdit.id)
+            .watchSingle();
   Debt? get linkedDebt => _linkedDebt;
 
   bool _disposed = false;
@@ -717,6 +724,9 @@ class TransactionFormController extends ChangeNotifier {
     }
 
     transactionType = newType;
+    if (newType.isIncomeOrExpense && fromAccount?.isSaving == true) {
+      fromAccount = null;
+    }
     if (transactionType.isTransfer && transactionValue.isNegative) {
       transactionValue = transactionValue * -1;
     }
@@ -788,6 +798,10 @@ class TransactionFormController extends ChangeNotifier {
       transferAccount = _prefillToAccount;
     }
 
+    if (transactionType.isIncomeOrExpense && fromAccount?.isSaving == true) {
+      fromAccount = null;
+    }
+
     // On a transfer the source can't be the same account as the destination.
     // Drop a source that collides with a prefilled destination so it gets
     // re-picked below with a different account.
@@ -820,6 +834,12 @@ class TransactionFormController extends ChangeNotifier {
           (a) => a.id != fromAccount?.id,
         );
       }
+    }
+
+    if (parentTransaction != null) {
+      date = parentTransaction!.date;
+      _safeNotify();
+      return;
     }
 
     String? categoryIdToLoad;
@@ -1033,6 +1053,7 @@ class TransactionFormController extends ChangeNotifier {
         isEdit: isEditMode,
         tagIds: tagIds,
         purchaseReceipt: purchaseReceipt,
+        parentId: parentTransaction?.id,
       );
 
       if (!isEditMode) {
@@ -1048,8 +1069,18 @@ class TransactionFormController extends ChangeNotifier {
           isEditMode ? t.transaction.edit_success : t.transaction.new_success,
         ),
       );
+    } on LinkedRecurrenceException {
+      MonekinSnackbar.error(SnackbarParams(t.ferux_links.unlink_before_repeat));
+    } on SavingsAccountException {
+      MonekinSnackbar.error(
+        SnackbarParams(t.ferux_links.savings_transfer_only),
+      );
     } catch (error) {
-      MonekinSnackbar.error(SnackbarParams.fromError(error));
+      MonekinSnackbar.error(
+        parentTransaction != null
+            ? SnackbarParams(t.ferux_links.save_error)
+            : SnackbarParams.fromError(error),
+      );
     }
   }
 
@@ -1155,6 +1186,8 @@ class TransactionFormController extends ChangeNotifier {
           isEditMode ? t.transaction.edit_success : t.transaction.new_success,
         ),
       );
+    } on LinkedRecurrenceException {
+      MonekinSnackbar.error(SnackbarParams(t.ferux_links.unlink_before_repeat));
     } catch (error) {
       MonekinSnackbar.error(SnackbarParams.fromError(error));
     }

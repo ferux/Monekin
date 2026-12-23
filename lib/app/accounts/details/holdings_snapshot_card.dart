@@ -9,6 +9,8 @@ import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/holding.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/presentation/widgets/card_with_header.dart';
+import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
 import 'package:monekin/core/presentation/widgets/trailing_value.dart';
 import 'package:monekin/core/presentation/widgets/trending_value.dart';
@@ -46,7 +48,7 @@ class HoldingsSnapshotCard extends StatelessWidget {
             CardWithHeader(
               title: t.assets.holdings.title,
               headerAction: CardHeaderAction(
-                text: t.assets.holdings.snapshots.update,
+                text: t.ferux_portfolio.edit_positions,
                 icon: const Icon(Icons.edit_rounded, size: 15),
                 onTap: () => showPortfolioSnapshotEditor(
                   context,
@@ -61,14 +63,24 @@ class HoldingsSnapshotCard extends StatelessWidget {
                   horizontal: 16,
                   vertical: 12,
                 ),
-                child: FilledButton.tonalIcon(
-                  label: Text(
-                    '${t.assets.holdings.snapshots.history_title} · ${snapshots.length}',
-                  ),
-                  icon: const Icon(Icons.history_rounded),
-                  onPressed: () => RouteUtils.pushRoute(
-                    AccountSnapshotsPage(account: account),
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (positions.isNotEmpty)
+                      _RefreshPrices(
+                        key: ValueKey(account.id),
+                        accountId: account.id,
+                      ),
+                    TextButton.icon(
+                      label: Text(
+                        '${t.assets.holdings.snapshots.history_title} · ${snapshots.length}',
+                      ),
+                      icon: const Icon(Icons.history_rounded),
+                      onPressed: () => RouteUtils.pushRoute(
+                        AccountSnapshotsPage(account: account),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               body: Column(
@@ -97,6 +109,78 @@ class HoldingsSnapshotCard extends StatelessWidget {
   }
 }
 
+class _RefreshPrices extends StatefulWidget {
+  const _RefreshPrices({super.key, required this.accountId});
+  final String accountId;
+
+  @override
+  State<_RefreshPrices> createState() => _RefreshPricesState();
+}
+
+class _RefreshPricesState extends State<_RefreshPrices> {
+  bool loading = false;
+  String? failure;
+
+  Future<void> _refresh() async {
+    if (loading) return;
+    final t = Translations.of(context).ferux_portfolio;
+    setState(() {
+      loading = true;
+      failure = null;
+    });
+
+    try {
+      await HoldingService.instance.refreshPortfolio(widget.accountId);
+      if (mounted) MonekinSnackbar.success(SnackbarParams(t.saved));
+    } on MissingPortfolioPrices catch (error) {
+      failure = t.missing(names: error.instruments.join(', '));
+    } on PortfolioChanged {
+      failure = t.changed;
+    } catch (_) {
+      failure = t.failed;
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Translations.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (failure != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                failure!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ),
+        FilledButton.icon(
+          onPressed: loading ? null : _refresh,
+          icon: loading
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh),
+          label: Text(
+            loading
+                ? t.ferux_portfolio.loading
+                : failure != null
+                ? t.ui_actions.retry
+                : t.ferux_portfolio.refresh,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _CurrentSnapshotBanner extends StatelessWidget {
   const _CurrentSnapshotBanner({required this.snapshot, required this.account});
 
@@ -110,7 +194,7 @@ class _CurrentSnapshotBanner extends StatelessWidget {
 
     final cash = UINumberFormatter.currency(
       amountToConvert: snapshot.cash,
-      currency: account.currency,
+      currency: snapshot.displayCurrency(account.currency),
     ).getFormattedAmount();
 
     return Container(
@@ -134,18 +218,36 @@ class _CurrentSnapshotBanner extends StatelessWidget {
               children: [
                 Text(
                   '${t.assets.holdings.snapshots.current.toUpperCase()} · '
-                  '${DateFormat.yMMMd().format(snapshot.date)}',
+                  '${DateFormat.yMMMd().add_Hms().format(snapshot.date)}',
                   style: theme.textTheme.labelMedium?.copyWith(
                     color: theme.colorScheme.primary,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  '${snapshot.isEmpty ? t.assets.holdings.snapshots.empty_portfolio : t.assets.holdings.snapshots.positions_count(n: snapshot.positionsCount)}'
-                  ' · ${t.assets.holdings.snapshots.cash_label}: $cash',
-                  style: theme.textTheme.bodySmall,
+                BlurBasedOnPrivateMode(
+                  child: Text(
+                    '${snapshot.isEmpty ? t.assets.holdings.snapshots.empty_portfolio : t.assets.holdings.snapshots.positions_count(n: snapshot.positionsCount)}'
+                    ' · ${t.assets.holdings.snapshots.cash_label}: $cash',
+                    style: theme.textTheme.bodySmall,
+                  ),
                 ),
+                if (snapshot.savedValue case final total?)
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    children: [
+                      Text(
+                        t.ferux_portfolio.saved_value,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      CurrencyDisplayer(
+                        amountToConvert: total,
+                        currency: snapshot.displayCurrency(account.currency),
+                        integerStyle: theme.textTheme.titleMedium!,
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -174,14 +276,19 @@ class _PositionTile extends StatelessWidget {
       builder: (context, currencySnap) {
         final currency = currencySnap.data;
 
-        final avgCostText = currency != null
-            ? UINumberFormatter.currency(
-                amountToConvert: position.avgCostPrice,
+        String priceText(double value) => currency == null
+            ? '${UINumberFormatter.decimal(amountToConvert: value).getFormattedAmount()} ${security.currencyId}'
+            : UINumberFormatter.currency(
+                amountToConvert: value,
                 currency: currency,
-              ).getFormattedAmount()
-            : UINumberFormatter.decimal(
-                amountToConvert: position.avgCostPrice,
               ).getFormattedAmount();
+
+        final unitPrice = security.currentPrice;
+        final quantity = UINumberFormatter.decimal(
+          amountToConvert: position.quantity,
+        ).getFormattedAmount();
+        final current = unitPrice == null ? '—' : priceText(unitPrice);
+        final average = priceText(position.avgCostPrice);
 
         return ListTile(
           leading: SecurityAvatar(security: security),
@@ -190,10 +297,12 @@ class _PositionTile extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          subtitle: Text(
-            '${UINumberFormatter.decimal(amountToConvert: position.quantity).getFormattedAmount()}'
-            ' × $avgCostText',
+          subtitle: BlurBasedOnPrivateMode(
+            child: Text(
+              '$quantity × $current\n${Translations.of(context).assets.holdings.avg_cost} $average',
+            ),
           ),
+          isThreeLine: true,
           trailing: TrailingValue(
             amount: marketValue,
             currency: currency,

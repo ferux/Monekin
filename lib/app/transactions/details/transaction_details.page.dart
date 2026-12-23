@@ -7,7 +7,9 @@ import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/securities/security_details_page.dart';
 import 'package:monekin/app/securities/widgets/security_avatar.dart';
 import 'package:monekin/app/transactions/details/utils/show_pay_modal.dart';
+import 'package:monekin/app/transactions/details/widgets/linked_transactions.dart';
 import 'package:monekin/app/transactions/details/widgets/translucent_transaction_status_card.dart';
+import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/services/account/asset_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
@@ -293,16 +295,30 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
     final t = Translations.of(context);
 
     return StreamBuilder(
-      stream: TransactionService.instance.getTransactionById(
-        widget.transaction.id,
-      ),
-      initialData: widget.transaction,
+      stream: TransactionService.instance
+          .getTransactionById(widget.transaction.id)
+          .asyncMap(
+            (tx) async => tx == null
+                ? null
+                : (await TransactionService.instance.rowsWithLinks([tx]))
+                      .single,
+          ),
+      initialData: TransactionRow(widget.transaction),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Scaffold(
+            appBar: AppBar(),
+            body: Center(child: Text(t.ferux_links.load_error)),
+          );
+        }
         if (!snapshot.hasData) {
           return const LinearProgressIndicator();
         }
 
-        final transaction = snapshot.data!;
+        final row = snapshot.data!;
+        final transaction = row.transaction;
+        final exchange = transaction.exchange;
+        final linked = row.group != null || row.parent != null;
 
         final transactionDetailsActions = TransactionViewActionService()
             .transactionDetailsActions(
@@ -420,16 +436,22 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               spacing: 8,
-                              children: transactionDetailsActions
-                                  .where((a) => a.role == null)
-                                  .map(
-                                    (action) => ActionChip(
-                                      avatar: Icon(action.icon, size: 18),
-                                      label: Text(action.label),
-                                      onPressed: action.onClick,
+                              children: [
+                                ...transactionDetailsActions
+                                    .where((a) => a.role == null)
+                                    .map(
+                                      (action) => ActionChip(
+                                        avatar: Icon(action.icon, size: 18),
+                                        label: Text(action.label),
+                                        onPressed: action.onClick,
+                                      ),
                                     ),
-                                  )
-                                  .toList(),
+                                if (!linked &&
+                                    transaction.recurrentInfo.isNoRecurrent &&
+                                    snapshot.connectionState ==
+                                        ConnectionState.active)
+                                  LinkAction(transaction),
+                              ],
                             ),
                           ),
                         );
@@ -471,6 +493,7 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                       ),
                     if (transaction.securityID != null)
                       _LinkedSecurityCard(securityId: transaction.securityID!),
+                    if (linked) LinkedTransactions(row),
                     Builder(
                       builder: (context) {
                         final isWideScreen = BreakPoint.of(
@@ -527,11 +550,9 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                               if (transaction.purchaseReceipt
                                   case final receipt?) ...[
                                 LabelValueInfoItem(
-                                  value: CurrencyDisplayer(
-                                    amountToConvert: receipt.amount,
-                                    currency: receipt.currency.copyWith(
-                                      symbol: receipt.currency.code,
-                                    ),
+                                  value: ConversionAmount(
+                                    receipt.amount,
+                                    receipt.currency,
                                   ),
                                   label: t.ferux_fx.purchase_amount,
                                 ),
@@ -543,6 +564,20 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                                   label: receipt.estimatedCharge
                                       ? t.ferux_fx.estimated_charge
                                       : t.ferux_fx.account_charge,
+                                ),
+                              ],
+                              if (exchange != null) ...[
+                                if (transaction.isTransfer)
+                                  LabelValueInfoItem(
+                                    label: t.ferux_fx.received_amount,
+                                    value: ConversionAmount(
+                                      exchange.received,
+                                      exchange.destination,
+                                    ),
+                                  ),
+                                LabelValueInfoItem(
+                                  label: t.ferux_fx.effective_rate,
+                                  value: TransactionRate(exchange),
                                 ),
                               ],
                               if (transaction.securityID != null) ...[
@@ -630,6 +665,9 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                               .ensureAndGetPreferredCurrency(),
                           builder: (context, snapshot) {
                             if (transaction.purchaseReceipt != null ||
+                                (transaction.isTransfer &&
+                                    exchange?.destination.code ==
+                                        snapshot.data?.code) ||
                                 !snapshot.hasData ||
                                 snapshot.data!.code ==
                                     transaction.account.currencyId) {

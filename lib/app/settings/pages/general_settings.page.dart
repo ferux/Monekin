@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/layout/page_framework.dart';
 import 'package:monekin/app/settings/widgets/language_selector.dart';
 import 'package:monekin/app/settings/widgets/monekin_tile_switch.dart';
+import 'package:monekin/app/settings/widgets/purchase_rate_selector.dart';
 import 'package:monekin/app/settings/widgets/settings_list_utils.dart';
 import 'package:monekin/core/database/services/user-setting/enum/supported_locales.dart';
 import 'package:monekin/core/database/services/user-setting/app_lock_service.dart';
@@ -83,6 +84,7 @@ class _GeneralSettingsPageState extends State<GeneralSettingsPage> {
                 },
               ),
               ShowAllDecimalPlacesSwitch(),
+              const PurchaseRateSelector(),
               createListSeparator(context, t.settings.security.title),
               FutureBuilder<bool>(
                 future: AppLockService.instance.isDeviceSupported(),

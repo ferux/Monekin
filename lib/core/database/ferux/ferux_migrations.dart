@@ -2,7 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:monekin/core/database/app_db.dart';
 
-const _latestFeruxVersion = 5;
+const _latestFeruxVersion = 7;
 
 String feruxMigrationPath(int version) =>
     'assets/sql/ferux/migrations/v$version.sql';

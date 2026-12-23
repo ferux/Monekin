@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/app/transactions/details/transaction_details.page.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
+import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/services/user-setting/enum/transaction-swipe-actions.enum.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/extensions/color.extensions.dart';
@@ -117,27 +118,30 @@ class TransactionListTile extends StatelessWidget {
     );
 
     final receipt = transaction.purchaseReceipt;
-    if (receipt == null || showPeriodicityInfo) return amount;
+    if (showPeriodicityInfo) return amount;
 
     final t = Translations.of(context).ferux_fx;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (receipt.estimatedCharge)
-          Row(
+    final charge = receipt?.estimatedCharge == true
+        ? Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Tooltip(message: t.estimated_charge, child: const Text('≈')),
               Flexible(child: amount),
             ],
           )
-        else
-          amount,
-        CurrencyDisplayer(
-          amountToConvert: receipt.amount,
-          currency: receipt.currency.copyWith(symbol: receipt.currency.code),
-          integerStyle: theme.textTheme.labelSmall!,
+        : amount;
+    if (!tableLayout || (receipt == null && transaction.exchange == null)) {
+      return charge;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        charge,
+        DefaultTextStyle(
+          style: theme.textTheme.labelSmall!,
+          child: _conversionLine(context),
         ),
       ],
     );
@@ -523,6 +527,10 @@ class TransactionListTile extends StatelessWidget {
                         ),
                     ],
                   ),
+                  if (!showPeriodicityInfo &&
+                      (transaction.purchaseReceipt != null ||
+                          transaction.exchange != null))
+                    _conversionLine(context),
                   if (transaction.notes.isNotNullNorEmpty)
                     Text(
                       transaction.notes!,
@@ -679,6 +687,36 @@ class TransactionListTile extends StatelessWidget {
         return false;
       },
       child: tileContent,
+    );
+  }
+
+  Widget _conversionLine(BuildContext context) {
+    final receipt = transaction.purchaseReceipt;
+    final exchange = transaction.exchange;
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (receipt != null)
+          ConversionAmount(receipt.amount, receipt.currency)
+        else if (exchange != null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.arrow_forward_rounded, size: 14),
+              const SizedBox(width: 4),
+              Flexible(
+                child: ConversionAmount(
+                  exchange.received,
+                  exchange.destination,
+                ),
+              ),
+            ],
+          ),
+        if (receipt?.estimatedCharge == true)
+          Text(Translations.of(context).ferux_fx.estimated_charge),
+        if (exchange != null) TransactionRate(exchange),
+      ],
     );
   }
 

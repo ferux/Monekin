@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
 import 'package:monekin/core/database/services/user-setting/private_mode_service.dart';
-import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 import 'ui_number_formatter.dart';
@@ -120,7 +119,7 @@ class BlurBasedOnPrivateMode extends StatelessWidget {
   Widget build(BuildContext context) {
     return StreamBuilder(
       stream: PrivateModeService.instance.privateModeStream,
-      initialData: appStateSettings[SettingKey.privateModeAtLaunch] == '1',
+      initialData: PrivateModeService.instance.isPrivate,
       builder: (context, snapshot) {
         final isInPrivateMode = snapshot.data ?? false;
 
@@ -128,7 +127,7 @@ class BlurBasedOnPrivateMode extends StatelessWidget {
 
         return ImageFiltered(
           imageFilter: ImageFilter.blur(sigmaX: 7.5, sigmaY: 7.5),
-          child: child,
+          child: ExcludeSemantics(child: child),
         );
       },
     );

@@ -130,6 +130,13 @@
     "csv_preview_error": "Couldn't prepare the CSV preview"
   },
   "FERUX_FX": {
+    "effective_rate": "Effective rate",
+    "received_amount": "Received",
+    "rate_direction": "Exchange rate direction",
+    "rate_example": "10 EUR purchase · 11 USD charge\n{{rate}}",
+    "direct": "Direct",
+    "indirect": "Indirect",
+    "direction_save_error": "Couldn’t save the exchange rate direction. Try again.",
     "account_charge": "Account charge",
     "add_purchase_currency": "Add purchase currency",
     "confirm_charge": "Confirm charge",
@@ -140,6 +147,40 @@
     "estimated_charge": "Estimated account charge",
     "purchase_amount": "Purchase amount",
     "remove_purchase_currency": "Remove purchase currency"
+  },
+  "FERUX_LINKS": {
+    "link": "Link",
+    "link_to": "Link to {{name}}",
+    "linked_to": "Linked to",
+    "linked_to_name": "Linked to {{name}}",
+    "create_new": "Create new",
+    "link_existing": "Link existing",
+    "unlink": "Unlink",
+    "unlinked": "Transaction unlinked",
+    "unlink_before_repeat": "Unlink this transaction before making it recurring.",
+    "savings_transfer_only": "Choose a spending account. Savings accounts only allow transfers.",
+    "heading": "Linked transactions ({{count}})",
+    "group_total": "Group total",
+    "all_linked": "All linked",
+    "linked_count": "{{count}} linked",
+    "days": "{{count}} days",
+    "link_count": {
+      "one": "Link 1 transaction",
+      "other": "Link {{n}} transactions"
+    },
+    "save_error": "Couldn’t update links. Check the selected transactions and try again.",
+    "load_error": "Couldn’t load transactions. Try again."
+  },
+  "FERUX_PORTFOLIO": {
+    "edit_positions": "Edit positions",
+    "refresh": "Refresh prices & save snapshot",
+    "loading": "Refreshing prices…",
+    "saved": "Portfolio snapshot saved",
+    "saved_value": "Snapshot value",
+    "inferred_currencies": "This snapshot predates currency tracking. Currency codes were inferred from the account and securities during the upgrade.",
+    "missing": "Couldn’t update {{names}}. Check the tickers, currencies and exchange rates. Snapshot not saved.",
+    "changed": "The portfolio changed. Review it and try again.",
+    "failed": "Couldn’t refresh prices. Snapshot not saved."
   },
   "UI-ACTIONS": {
     "cancel": "Cancel",
@@ -1473,7 +1514,7 @@
       "delete": "Delete security",
       "delete_confirmation": "This will remove the security. This action cannot be undone.",
       "delete_success": "Security deleted successfully",
-      "in_use_error": "This security still has holdings or trades linked to it. Remove them before deleting it."
+      "in_use_error": "This security is used in holdings, trades or portfolio snapshots."
     },
     "ACTIONS": {
       "add_register": {

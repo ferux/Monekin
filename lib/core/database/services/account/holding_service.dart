@@ -1,6 +1,9 @@
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/services/account/security_service.dart';
+import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -8,22 +11,30 @@ import 'package:monekin/core/models/asset/holding.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/services/market_data/market_data_provider.dart';
+import 'package:monekin/core/services/market_data/market_data_service.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:rxdart/rxdart.dart';
+
+part 'portfolio_refresh.dart';
 
 /// Manages [holdings] (positions of a [security] inside an account) using a
 /// weighted-average cost basis, and records the matching cash trades.
 class HoldingService {
   final AppDB db;
   final ExchangeRateService _exchangeRates;
+  final SecurityService _securities;
 
-  HoldingService._(this.db) : _exchangeRates = ExchangeRateService.instance;
+  HoldingService._(this.db)
+    : _exchangeRates = ExchangeRateService.instance,
+      _securities = SecurityService.instance;
   static final HoldingService instance = HoldingService._(AppDB.instance);
 
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
   HoldingService.forTesting(this.db, {ExchangeRateService? exchangeRates})
-    : _exchangeRates = exchangeRates ?? ExchangeRateService.instance;
+    : _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
+      _securities = SecurityService.forTesting(db);
 
   Stream<List<HoldingWithSecurity>> getHoldingsForAccount(String accountId) {
     final query = db.select(db.holdings).join([
@@ -377,8 +388,7 @@ class HoldingService {
                SELECT hs.quantity FROM holdingSnapshots hs
                JOIN accountSnapshots acs ON acs.id = hs.snapshotID
                WHERE acs.accountID = u.accountID AND hs.securityID = u.securityID
-                 AND acs.date = (SELECT MAX(acs2.date) FROM accountSnapshots acs2
-                                 WHERE acs2.accountID = u.accountID AND acs2.date <= ?1)
+                 AND acs.id = (${latestSnapshotIdSql('u.accountID', '?1')})
            ), 0)
            ELSE COALESCE(tp.qty, 0)
          END) AS quantity,
@@ -392,8 +402,7 @@ class HoldingService {
                SELECT hs.avgCostPrice FROM holdingSnapshots hs
                JOIN accountSnapshots acs ON acs.id = hs.snapshotID
                WHERE acs.accountID = u.accountID AND hs.securityID = u.securityID
-                 AND acs.date = (SELECT MAX(acs2.date) FROM accountSnapshots acs2
-                                 WHERE acs2.accountID = u.accountID AND acs2.date <= ?1)
+                 AND acs.id = (${latestSnapshotIdSql('u.accountID', '?1')})
            ), 0)
            ELSE COALESCE(tp.avgCost, 0)
          END) AS avgCost
@@ -758,7 +767,10 @@ class HoldingService {
     final headersStream =
         (db.select(db.accountSnapshots)
               ..where((tbl) => tbl.accountID.equals(accountId))
-              ..orderBy([(tbl) => OrderingTerm.desc(tbl.date)]))
+              ..orderBy([
+                (tbl) => OrderingTerm.desc(tbl.date.julianday),
+                (tbl) => OrderingTerm.desc(tbl.date),
+              ]))
             .watch();
 
     final positionsQuery = db.select(db.holdingSnapshots).join([
@@ -772,29 +784,66 @@ class HoldingService {
       ),
     ])..where(db.accountSnapshots.accountID.equals(accountId));
 
-    return Rx.combineLatest2(headersStream, positionsQuery.watch(), (
-      List<AccountSnapshotInDB> headers,
-      List<TypedResult> positionRows,
-    ) {
-      final bySnapshot = <String, List<SnapshotPosition>>{};
-
-      for (final row in positionRows) {
-        final position = SnapshotPosition(
-          row: row.readTable(db.holdingSnapshots),
-          security: row.readTable(db.securities),
+    final valuations = db
+        .customSelect(
+          '''
+      SELECT p.* FROM ferux_snapshot_prices p
+      JOIN accountSnapshots s ON s.id = p.snapshot_id
+      WHERE s.accountID = ?
+    ''',
+          variables: [Variable.withString(accountId)],
+          readsFrom: {db.accountSnapshots},
+        )
+        .watch()
+        .map(
+          (rows) => {
+            for (final row in rows)
+              (
+                row.read<String>('snapshot_id'),
+                row.read<String>('security_id'),
+              ): (
+                price: row.read<double>('price'),
+                rate: row.read<double>('rate'),
+                securityCurrency: row.read<String>('security_currency'),
+                accountCurrency: row.read<String>('account_currency'),
+                inferred: row.read<int>('currencies_inferred') == 1,
+              ),
+          },
         );
-        bySnapshot.putIfAbsent(position.row.snapshotID, () => []).add(position);
-      }
 
-      return headers
-          .map(
-            (h) => AccountSnapshotWithPositions(
-              snapshot: h,
-              positions: bySnapshot[h.id] ?? [],
-            ),
-          )
-          .toList();
-    });
+    return Rx.combineLatest3(
+      headersStream,
+      positionsQuery.watch(),
+      valuations,
+      (
+        List<AccountSnapshotInDB> headers,
+        List<TypedResult> positionRows,
+        Map<(String, String), SnapshotPrice> prices,
+      ) {
+        final bySnapshot = <String, List<SnapshotPosition>>{};
+
+        for (final row in positionRows) {
+          final holding = row.readTable(db.holdingSnapshots);
+          final position = SnapshotPosition(
+            row: holding,
+            valuation: prices[(holding.snapshotID, holding.securityID)],
+            security: row.readTable(db.securities),
+          );
+          bySnapshot
+              .putIfAbsent(position.row.snapshotID, () => [])
+              .add(position);
+        }
+
+        return headers
+            .map(
+              (h) => AccountSnapshotWithPositions(
+                snapshot: h,
+                positions: bySnapshot[h.id] ?? [],
+              ),
+            )
+            .toList();
+      },
+    );
   }
 
   /// Gross capital added to holdings-mode accounts through snapshots in the
@@ -903,18 +952,29 @@ class HoldingService {
     positions,
     required double cash,
     String? replaceSnapshotId,
+    Map<String, SnapshotPrice>? valuations,
   }) async {
     await db.transaction(() async {
       if (replaceSnapshotId != null) {
+        await _deletePrices(replaceSnapshotId);
         await (db.delete(
           db.accountSnapshots,
         )..where((tbl) => tbl.id.equals(replaceSnapshotId))).go();
       }
 
-      await (db.delete(db.accountSnapshots)..where(
-            (tbl) => tbl.accountID.equals(accountId) & tbl.date.equals(date),
-          ))
-          .go();
+      if (valuations == null) {
+        final replaced =
+            await (db.select(db.accountSnapshots)..where(
+                  (tbl) =>
+                      tbl.accountID.equals(accountId) & tbl.date.equals(date),
+                ))
+                .getSingleOrNull();
+        if (replaced != null) await _deletePrices(replaced.id);
+        await (db.delete(db.accountSnapshots)..where(
+              (tbl) => tbl.accountID.equals(accountId) & tbl.date.equals(date),
+            ))
+            .go();
+      }
 
       final snapshotId = generateUUID();
       await db
@@ -941,10 +1001,34 @@ class HoldingService {
                 avgCostPrice: p.avgCostPrice,
               ),
             );
+
+        if (valuations != null) {
+          final quote = valuations[p.securityId]!;
+          await db.customStatement(
+            'INSERT INTO ferux_snapshot_prices '
+            '(snapshot_id, security_id, price, rate, security_currency, account_currency) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              snapshotId,
+              p.securityId,
+              quote.price,
+              quote.rate,
+              quote.securityCurrency,
+              quote.accountCurrency,
+            ],
+          );
+        }
       }
     });
 
     await syncHoldingsFromLatestSnapshot(accountId);
+  }
+
+  Future<void> _deletePrices(String snapshotId) async {
+    await db.customStatement(
+      'DELETE FROM ferux_snapshot_prices WHERE snapshot_id = ?',
+      [snapshotId],
+    );
   }
 
   /// Removes a portfolio snapshot (its positions cascade) and rebuilds the
@@ -953,10 +1037,13 @@ class HoldingService {
     String snapshotId,
     String accountId,
   ) async {
-    await (db.delete(
-      db.accountSnapshots,
-    )..where((tbl) => tbl.id.equals(snapshotId))).go();
-    await syncHoldingsFromLatestSnapshot(accountId);
+    await db.transaction(() async {
+      await _deletePrices(snapshotId);
+      await (db.delete(
+        db.accountSnapshots,
+      )..where((tbl) => tbl.id.equals(snapshotId))).go();
+      await syncHoldingsFromLatestSnapshot(accountId);
+    });
   }
 
   /// Rebuilds the `holdings` rows of [accountId] from its most recent snapshot:
@@ -966,7 +1053,10 @@ class HoldingService {
     final latest =
         await (db.select(db.accountSnapshots)
               ..where((tbl) => tbl.accountID.equals(accountId))
-              ..orderBy([(tbl) => OrderingTerm.desc(tbl.date)])
+              ..orderBy([
+                (tbl) => OrderingTerm.desc(tbl.date.julianday),
+                (tbl) => OrderingTerm.desc(tbl.date),
+              ])
               ..limit(1))
             .getSingleOrNull();
 
