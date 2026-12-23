@@ -8,8 +8,10 @@ import 'package:monekin/core/utils/uuid.dart';
 class SecurityService {
   final AppDB db;
 
-  SecurityService._(this.db);
-  static final SecurityService instance = SecurityService._(AppDB.instance);
+  SecurityService.forDatabase(this.db);
+  static final SecurityService instance = SecurityService.forDatabase(
+    AppDB.instance,
+  );
 
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting

@@ -1,8 +1,12 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
+import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/holding.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
@@ -799,6 +803,230 @@ void main() {
       expect(v.market, closeTo(5 * 50, 0.001));
       expect(v.cost, closeTo(5 * 42, 0.001));
     });
+  });
+
+  group('quote refresh', () {
+    final first = DateTime(2026, 12, 21, 17, 30);
+    final refresh = DateTime(2026, 12, 22, 16, 45);
+
+    setUp(() async {
+      await insertAccount(accountId, AccountTrackingMode.holdings);
+      for (final symbol in ['AAA', 'BBB.ME']) {
+        await db
+            .into(db.securities)
+            .insert(
+              SecurityInDB(
+                id: symbol,
+                name: symbol,
+                type: SecurityType.stock,
+                currencyId: 'USD',
+                ticker: symbol,
+                currentPrice: 100,
+              ),
+            );
+      }
+      await saveSnapshot(
+        accountId: accountId,
+        date: first,
+        cash: 120,
+        positions: [
+          (securityId: 'AAA', quantity: 2, avgCostPrice: 100),
+          (securityId: 'BBB.ME', quantity: 5, avgCostPrice: 40),
+        ],
+      );
+    });
+
+    Future<MarketQuote> price(String symbol) async => MarketQuote(
+      symbol: symbol,
+      currencyCode: 'USD',
+      price: symbol == 'AAA' ? 112 : 42,
+    );
+
+    test(
+      'historical snapshots retain the conversion used for market prices',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(Currency(code: 'RUB', name: 'Ruble', symbol: '₽'));
+        await db
+            .into(db.userSettings)
+            .insert(
+              const UserSetting(
+                settingKey: SettingKey.preferredCurrency,
+                settingValue: 'USD',
+              ),
+            );
+        await (db.update(db.securities)..where((s) => s.id.equals('BBB.ME')))
+            .write(const SecuritiesCompanion(currencyId: Value('RUB')));
+        Future<MarketQuote> load(String symbol) async => symbol == 'AAA'
+            ? await price(symbol)
+            : MarketQuote(symbol: symbol, currencyCode: 'RUB', price: 4200);
+
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            fetchQuote: load,
+            clock: () => refresh,
+          ),
+          throwsA(isA<MissingPortfolioPrices>()),
+        );
+        expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+        await db
+            .into(db.exchangeRates)
+            .insert(
+              ExchangeRateInDB(
+                id: 'rate',
+                currencyCode: 'RUB',
+                date: first,
+                exchangeRate: 0.01,
+              ),
+            );
+        await service.refreshPortfolio(
+          accountId,
+          fetchQuote: load,
+          clock: () => refresh,
+        );
+        await db.delete(db.exchangeRates).go();
+        final saved =
+            (await service.getAccountSnapshots(accountId).first).first;
+        expect(saved.savedValue, 554);
+        expect(
+          saved.positions
+              .singleWhere((p) => p.security.id == 'BBB.ME')
+              .valuation,
+          (price: 4200.0, rate: 0.01),
+        );
+      },
+    );
+
+    test('a snapshot write failure rolls back every security price', () async {
+      await db.customStatement(
+        "CREATE TRIGGER reject_snapshot BEFORE INSERT ON ferux_snapshot_prices BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+      );
+      await expectLater(
+        service.refreshPortfolio(
+          accountId,
+          fetchQuote: price,
+          clock: () => refresh,
+        ),
+        throwsA(anything),
+      );
+      expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+      expect(await db.select(db.securityPrices).get(), isEmpty);
+      expect(
+        (await db.select(db.securities).get()).every(
+          (s) => s.currentPrice == 100,
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+      'preserves basis and cash flows and freezes two intraday valuations',
+      () async {
+        await db
+            .into(db.transactions)
+            .insert(
+              TransactionInDB(
+                id: 'deposit',
+                categoryID: 'income',
+                date: first.add(const Duration(hours: 1)),
+                type: TransactionType.income,
+                accountID: accountId,
+                value: 10,
+                isHidden: false,
+              ),
+            );
+        await service.refreshPortfolio(
+          accountId,
+          fetchQuote: price,
+          clock: () => refresh,
+        );
+        await service.refreshPortfolio(
+          accountId,
+          clock: () => refresh.add(const Duration(minutes: 1)),
+          fetchQuote: (s) async =>
+              MarketQuote(symbol: s, currencyCode: 'USD', price: 90),
+        );
+
+        final snapshots = await service.getAccountSnapshots(accountId).first;
+        expect(snapshots.map((s) => s.savedValue), [760, 564, null]);
+        expect(snapshots.first.cash, 130);
+        expect(
+          snapshots.first.positions.map((p) => p.avgCostPrice),
+          unorderedEquals([100, 40]),
+        );
+        expect((await db.select(db.securityPrices).get()).length, 2);
+        expect(
+          await service
+              .getSnapshotInvestmentContributions(
+                accountIds: [accountId],
+                minDate: first,
+                maxDate: DateTime(2027),
+                convertToPreferred: false,
+              )
+              .first,
+          0,
+        );
+
+        await service.deleteAccountSnapshot(snapshots.first.id, accountId);
+        expect(
+          (await service.getAccountSnapshots(accountId).first).first.savedValue,
+          564,
+        );
+        expect(
+          await db.customSelect('SELECT * FROM ferux_snapshot_prices').get(),
+          hasLength(2),
+        );
+      },
+    );
+
+    test('one bad quote leaves all prices and snapshots untouched', () async {
+      for (final invalid in [
+        null,
+        const MarketQuote(symbol: 'BBB.ME', currencyCode: 'USD', price: 0),
+        const MarketQuote(symbol: 'BBB.ME', currencyCode: 'RUB', price: 27),
+        const MarketQuote(symbol: 'OTHER', currencyCode: 'USD', price: 27),
+      ]) {
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            clock: () => refresh,
+            fetchQuote: (s) async => s == 'AAA' ? await price(s) : invalid,
+          ),
+          throwsA(isA<MissingPortfolioPrices>()),
+        );
+      }
+      expect(await db.select(db.securityPrices).get(), isEmpty);
+      expect(
+        (await db.select(db.securities).get()).every(
+          (s) => s.currentPrice == 100,
+        ),
+        isTrue,
+      );
+      expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+    });
+
+    test(
+      'security edit during network request invalidates stale response',
+      () async {
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            clock: () => refresh,
+            fetchQuote: (s) async {
+              if (s == 'AAA') {
+                await (db.update(db.securities)..where((t) => t.id.equals(s)))
+                    .write(const SecuritiesCompanion(ticker: Value('NEW')));
+              }
+              return price(s);
+            },
+          ),
+          throwsA(isA<PortfolioChanged>()),
+        );
+        expect(await db.select(db.securityPrices).get(), isEmpty);
+      },
+    );
   });
 
   group('portfolio snapshots', () {

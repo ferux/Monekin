@@ -10,8 +10,8 @@ import '../../app_db.dart';
 class ExchangeRateService {
   final AppDB db;
 
-  ExchangeRateService._(this.db);
-  static final ExchangeRateService instance = ExchangeRateService._(
+  ExchangeRateService.forDatabase(this.db);
+  static final ExchangeRateService instance = ExchangeRateService.forDatabase(
     AppDB.instance,
   );
 

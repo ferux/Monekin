@@ -128,7 +128,7 @@ class BlurBasedOnPrivateMode extends StatelessWidget {
 
         return ImageFiltered(
           imageFilter: ImageFilter.blur(sigmaX: 7.5, sigmaY: 7.5),
-          child: child,
+          child: ExcludeSemantics(child: child),
         );
       },
     );

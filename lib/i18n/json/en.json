@@ -141,6 +141,16 @@
     "purchase_amount": "Purchase amount",
     "remove_purchase_currency": "Remove purchase currency"
   },
+  "FERUX_PORTFOLIO": {
+    "edit_positions": "Edit positions",
+    "refresh": "Refresh prices & save snapshot",
+    "loading": "Refreshing prices…",
+    "saved": "Portfolio snapshot saved",
+    "saved_value": "Snapshot value",
+    "missing": "Couldn’t update {{names}}. Check the tickers, currencies and exchange rates. Snapshot not saved.",
+    "changed": "The portfolio changed. Review it and try again.",
+    "failed": "Couldn’t refresh prices. Snapshot not saved."
+  },
   "UI-ACTIONS": {
     "cancel": "Cancel",
     "confirm": "Confirm",
