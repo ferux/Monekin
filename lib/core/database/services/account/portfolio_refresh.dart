@@ -73,7 +73,13 @@ extension PortfolioRefresh on HoldingService {
           failed.add(security.name);
           continue;
         }
-        prices[security.id] = (price: quotes[security.id]!, rate: rate);
+        prices[security.id] = (
+          price: quotes[security.id]!,
+          rate: rate,
+          securityCurrency: security.currencyId,
+          accountCurrency: account.currencyId,
+          inferred: false,
+        );
       }
       if (failed.isNotEmpty) throw MissingPortfolioPrices(failed);
 
@@ -137,16 +143,7 @@ extension PortfolioRefresh on HoldingService {
     final id = source.snapshot.accountID;
     final movements = await db
         .customSelect(
-          '''
-      SELECT COALESCE(SUM(CASE
-        WHEN type <> 'T' THEN value
-        WHEN accountID = ?1 THEN -value
-        ELSE COALESCE(valueInDestiny, value) END), 0.0) AS delta
-      FROM transactions
-      WHERE (accountID = ?1 OR (type = 'T' AND receivingAccountID = ?1))
-        AND date > ?2 AND date <= ?3
-        AND intervalPeriod IS NULL AND (status IS NULL OR status NOT IN ('P', 'V'))
-    ''',
+          snapshotMovementsSql(account: '?1', after: '?2', through: '?3'),
           variables: [
             Variable.withString(id),
             Variable.withDateTime(source.date),

@@ -4,6 +4,7 @@ import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -842,6 +843,52 @@ void main() {
       price: symbol == 'AAA' ? 112 : 42,
     );
 
+    test('a security used only in history cannot be deleted until its snapshot is removed', () async {
+      await db.customStatement('PRAGMA foreign_keys = ON');
+      final securities = SecurityService.forTesting(db);
+      await service.refreshPortfolio(
+        accountId,
+        fetchQuote: price,
+        clock: () => refresh,
+      );
+      final history = await service.getAccountSnapshots(accountId).first;
+      await service.deleteAccountSnapshot(history.last.id, accountId);
+      await saveSnapshot(
+        accountId: accountId,
+        date: refresh.add(const Duration(hours: 1)),
+        positions: [],
+      );
+
+      expect(await securities.deleteSecurity('AAA'), 0);
+      final saved = (await service.getAccountSnapshots(accountId).first).last;
+      expect(saved.savedValue, 554);
+      expect(saved.positionsCount, 2);
+
+      await service.deleteAccountSnapshot(saved.id, accountId);
+      expect(await securities.deleteSecurity('AAA'), 1);
+    });
+
+    test('cash uses the original instant across time zones and excludes the anchor posting', () async {
+      await db.customStatement(
+        "UPDATE accountSnapshots SET date = '2026-12-21T10:00:00.100 +01:00', cash = 100",
+      );
+      await db.customStatement('''
+        INSERT INTO transactions(id, accountID, date, type, value, categoryID) VALUES
+          ('anchor', 'acc-1', '2026-12-21T09:00:00.100Z', 'I', 20, 'income'),
+          ('deposit', 'acc-1', '2026-12-21T05:00:00.000 -05:00', 'I', 10, 'income'),
+          ('early', 'acc-1', '2026-12-21T17:00:00.000 +09:00', 'I', 99, 'income')
+      ''');
+      await service.refreshPortfolio(
+        accountId,
+        fetchQuote: price,
+        clock: () => refresh,
+      );
+      expect(
+        (await service.getAccountSnapshots(accountId).first).first.cash,
+        110,
+      );
+    });
+
     test(
       'historical snapshots retain the conversion used for market prices',
       () async {
@@ -887,14 +934,30 @@ void main() {
           clock: () => refresh,
         );
         await db.delete(db.exchangeRates).go();
+        await (db.update(db.securities)..where((s) => s.id.equals('BBB.ME')))
+            .write(const SecuritiesCompanion(currencyId: Value('USD')));
+        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+            .write(const AccountsCompanion(currencyId: Value('EUR')));
         final saved =
             (await service.getAccountSnapshots(accountId).first).first;
         expect(saved.savedValue, 554);
         expect(
+          saved
+              .displayCurrency(Currency(code: 'EUR', name: 'Euro', symbol: '€'))
+              .code,
+          'USD',
+        );
+        expect(
           saved.positions
               .singleWhere((p) => p.security.id == 'BBB.ME')
               .valuation,
-          (price: 4200.0, rate: 0.01),
+          (
+            price: 4200.0,
+            rate: 0.01,
+            securityCurrency: 'RUB',
+            accountCurrency: 'USD',
+            inferred: false,
+          ),
         );
       },
     );
@@ -944,7 +1007,7 @@ void main() {
         );
         await service.refreshPortfolio(
           accountId,
-          clock: () => refresh.add(const Duration(minutes: 1)),
+          clock: () => refresh.add(const Duration(milliseconds: 600)),
           fetchQuote: (s) async =>
               MarketQuote(symbol: s, currencyCode: 'USD', price: 90),
         );

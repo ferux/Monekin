@@ -8,6 +8,37 @@ import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   test(
+    'v7 reconstructs currency codes for v6 prices and marks their origin',
+    () {
+      final old = sqlite3.openInMemory();
+      addTearDown(old.close);
+      old.execute('''
+      CREATE TABLE accounts(id TEXT PRIMARY KEY, currencyId TEXT);
+      CREATE TABLE securities(id TEXT PRIMARY KEY, currencyId TEXT);
+      CREATE TABLE accountSnapshots(id TEXT PRIMARY KEY, accountID TEXT);
+      CREATE TABLE holdingSnapshots(snapshotID TEXT, securityID TEXT);
+      INSERT INTO accounts VALUES ('broker', 'USD');
+      INSERT INTO securities VALUES ('ABC', 'EUR');
+      INSERT INTO accountSnapshots VALUES ('saved', 'broker');
+      INSERT INTO holdingSnapshots VALUES ('saved', 'ABC');
+    ''');
+      old.execute(File(feruxMigrationPath(6)).readAsStringSync());
+      old.execute('''
+      INSERT INTO ferux_snapshot_prices VALUES ('saved','ABC',10,1.1);
+      INSERT INTO ferux_snapshot_prices VALUES ('gone','deleted',7,1);
+    ''');
+      old.execute(File(feruxMigrationPath(7)).readAsStringSync());
+
+      final saved = old.select('SELECT * FROM ferux_snapshot_prices').single;
+      expect(saved['security_currency'], 'EUR');
+      expect(saved['account_currency'], 'USD');
+      expect(saved['currencies_inferred'], 1);
+      expect(saved['price'], 10);
+      expect(saved['rate'], 1.1);
+    },
+  );
+
+  test(
     'upgrades a Ferux v4 card without changing the Monekin version',
     () async {
       final directory = await Directory.systemTemp.createTemp(
@@ -46,7 +77,7 @@ void main() {
 
       final db = AppDB.forTesting(NativeDatabase(file));
       addTearDown(db.close);
-      expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
+      expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6, 7]);
       expect(
         await db
             .customSelect('PRAGMA user_version')
@@ -75,7 +106,7 @@ void main() {
     await expectLater(
       migrateFerux(
         db,
-        latestVersion: 7,
+        latestVersion: 8,
         loadMigration: (_) async => '''
           CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);
           INSERT INTO ferux_missing_table VALUES (1);
@@ -84,7 +115,7 @@ void main() {
       throwsException,
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6, 7]);
     expect(
       await db
           .customSelect(
@@ -99,13 +130,13 @@ void main() {
     final db = AppDB.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6, 7]);
     await migrateFerux(
       db,
       loadMigration: (_) async => throw StateError('Unexpected migration'),
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6, 7]);
   });
 
   test('refuses to open a database with a future Ferux version', () async {
@@ -115,7 +146,7 @@ void main() {
     final file = File('${directory.path}/future.db');
     final db = AppDB.forTesting(NativeDatabase(file));
     try {
-      await db.customStatement('INSERT INTO ferux_migrations VALUES (7)');
+      await db.customStatement('INSERT INTO ferux_migrations VALUES (8)');
     } finally {
       await db.close();
     }

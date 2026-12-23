@@ -243,7 +243,8 @@ class AppDB extends _$AppDB {
       'SELECT child_id, parent_id FROM ferux_transaction_links LIMIT 0',
     ).get();
     await customSelect(
-      'SELECT snapshot_id, security_id, price, rate FROM ferux_snapshot_prices LIMIT 0',
+      'SELECT snapshot_id, security_id, price, rate, security_currency, '
+      'account_currency, currencies_inferred FROM ferux_snapshot_prices LIMIT 0',
     ).get();
 
     // Decode the settings that the app reloads immediately after restore.

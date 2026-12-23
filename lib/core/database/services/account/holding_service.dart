@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
+import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -32,8 +33,8 @@ class HoldingService {
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
   HoldingService.forTesting(this.db, {ExchangeRateService? exchangeRates})
-    : _exchangeRates = exchangeRates ?? ExchangeRateService.forDatabase(db),
-      _securities = SecurityService.forDatabase(db);
+    : _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
+      _securities = SecurityService.forTesting(db);
 
   Stream<List<HoldingWithSecurity>> getHoldingsForAccount(String accountId) {
     final query = db.select(db.holdings).join([
@@ -387,8 +388,7 @@ class HoldingService {
                SELECT hs.quantity FROM holdingSnapshots hs
                JOIN accountSnapshots acs ON acs.id = hs.snapshotID
                WHERE acs.accountID = u.accountID AND hs.securityID = u.securityID
-                 AND acs.date = (SELECT MAX(acs2.date) FROM accountSnapshots acs2
-                                 WHERE acs2.accountID = u.accountID AND acs2.date <= ?1)
+                 AND acs.id = (${latestSnapshotIdSql('u.accountID', '?1')})
            ), 0)
            ELSE COALESCE(tp.qty, 0)
          END) AS quantity,
@@ -402,8 +402,7 @@ class HoldingService {
                SELECT hs.avgCostPrice FROM holdingSnapshots hs
                JOIN accountSnapshots acs ON acs.id = hs.snapshotID
                WHERE acs.accountID = u.accountID AND hs.securityID = u.securityID
-                 AND acs.date = (SELECT MAX(acs2.date) FROM accountSnapshots acs2
-                                 WHERE acs2.accountID = u.accountID AND acs2.date <= ?1)
+                 AND acs.id = (${latestSnapshotIdSql('u.accountID', '?1')})
            ), 0)
            ELSE COALESCE(tp.avgCost, 0)
          END) AS avgCost
@@ -768,7 +767,10 @@ class HoldingService {
     final headersStream =
         (db.select(db.accountSnapshots)
               ..where((tbl) => tbl.accountID.equals(accountId))
-              ..orderBy([(tbl) => OrderingTerm.desc(tbl.date)]))
+              ..orderBy([
+                (tbl) => OrderingTerm.desc(tbl.date.julianday),
+                (tbl) => OrderingTerm.desc(tbl.date),
+              ]))
             .watch();
 
     final positionsQuery = db.select(db.holdingSnapshots).join([
@@ -802,6 +804,9 @@ class HoldingService {
               ): (
                 price: row.read<double>('price'),
                 rate: row.read<double>('rate'),
+                securityCurrency: row.read<String>('security_currency'),
+                accountCurrency: row.read<String>('account_currency'),
+                inferred: row.read<int>('currencies_inferred') == 1,
               ),
           },
         );
@@ -1000,8 +1005,17 @@ class HoldingService {
         if (valuations != null) {
           final quote = valuations[p.securityId]!;
           await db.customStatement(
-            'INSERT INTO ferux_snapshot_prices (snapshot_id, security_id, price, rate) VALUES (?, ?, ?, ?)',
-            [snapshotId, p.securityId, quote.price, quote.rate],
+            'INSERT INTO ferux_snapshot_prices '
+            '(snapshot_id, security_id, price, rate, security_currency, account_currency) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              snapshotId,
+              p.securityId,
+              quote.price,
+              quote.rate,
+              quote.securityCurrency,
+              quote.accountCurrency,
+            ],
           );
         }
       }
@@ -1039,7 +1053,10 @@ class HoldingService {
     final latest =
         await (db.select(db.accountSnapshots)
               ..where((tbl) => tbl.accountID.equals(accountId))
-              ..orderBy([(tbl) => OrderingTerm.desc(tbl.date)])
+              ..orderBy([
+                (tbl) => OrderingTerm.desc(tbl.date.julianday),
+                (tbl) => OrderingTerm.desc(tbl.date),
+              ])
               ..limit(1))
             .getSingleOrNull();
 

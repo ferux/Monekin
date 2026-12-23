@@ -10,14 +10,13 @@ import '../../app_db.dart';
 class ExchangeRateService {
   final AppDB db;
 
-  ExchangeRateService.forDatabase(this.db);
-  static final ExchangeRateService instance = ExchangeRateService.forDatabase(
+  ExchangeRateService._(this.db);
+  static final ExchangeRateService instance = ExchangeRateService._(
     AppDB.instance,
   );
 
   /// Creates a service bound to a specific (test) database.
-  @visibleForTesting
-  ExchangeRateService.forTesting(this.db);
+  ExchangeRateService.forTesting(AppDB db) : this._(db);
 
   /// Changes the manager's base currency and clears its rates atomically.
   Future<void> changePreferredCurrency(String currencyCode) async {

@@ -194,7 +194,7 @@ class _CurrentSnapshotBanner extends StatelessWidget {
 
     final cash = UINumberFormatter.currency(
       amountToConvert: snapshot.cash,
-      currency: account.currency,
+      currency: snapshot.displayCurrency(account.currency),
     ).getFormattedAmount();
 
     return Container(
@@ -243,7 +243,7 @@ class _CurrentSnapshotBanner extends StatelessWidget {
                       ),
                       CurrencyDisplayer(
                         amountToConvert: total,
-                        currency: account.currency,
+                        currency: snapshot.displayCurrency(account.currency),
                         integerStyle: theme.textTheme.titleMedium!,
                       ),
                     ],

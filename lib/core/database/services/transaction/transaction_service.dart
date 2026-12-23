@@ -52,7 +52,7 @@ class TransactionService {
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
   TransactionService.forTesting(this.db)
-    : _rates = ExchangeRateService.forDatabase(db);
+    : _rates = ExchangeRateService.forTesting(db);
 
   Future<int> insertTransaction(TransactionInDB transaction) async {
     final toReturn = await db.into(db.transactions).insert(transaction);

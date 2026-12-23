@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/extensions/date.extensions.dart';
@@ -471,37 +472,15 @@ class AccountService {
     SELECT COALESCE(SUM(
       (
         acs.cash
-        - (CASE WHEN accounts.date > acs.date THEN 0 ELSE accounts.iniValue END)
-        - COALESCE(
-            (
-              SELECT SUM(
-                CASE
-                  WHEN t.type != 'T' THEN t.value
-                  WHEN t.accountID = accounts.id THEN -t.value
-                  ELSE COALESCE(t.valueInDestiny, t.value)
-                END
-              )
-              FROM transactions t
-              WHERE (t.status IS NULL OR t.status NOT IN ('V', 'P'))
-                AND t.intervalPeriod IS NULL
-                AND t.date <= acs.date
-                AND (
-                  t.accountID = accounts.id
-                  OR (t.type = 'T' AND t.receivingAccountID = accounts.id)
-                )
-            ),
-            0
-          )
+        - (CASE WHEN julianday(accounts.date) > julianday(acs.date) THEN 0 ELSE accounts.iniValue END)
+        - (${snapshotMovementsSql(account: 'accounts.id', through: 'acs.date')})
       )$rateFactor
     ), 0)
     AS adjustment
     FROM accounts
     JOIN accountSnapshots acs
       ON acs.accountID = accounts.id
-     AND acs.date = (
-           SELECT MAX(acs2.date) FROM accountSnapshots acs2
-            WHERE acs2.accountID = accounts.id AND acs2.date <= ?
-         )
+     AND acs.id = (${latestSnapshotIdSql('accounts.id', '?')})
     $rateJoin
     WHERE accounts.trackingMode = 'holdings'
       ${accountIdsCount != null ? 'AND accounts.id IN (${List.filled(accountIdsCount, '?').join(', ')})' : ''}

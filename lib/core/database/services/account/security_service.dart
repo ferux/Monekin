@@ -1,5 +1,4 @@
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/utils/uuid.dart';
@@ -8,14 +7,11 @@ import 'package:monekin/core/utils/uuid.dart';
 class SecurityService {
   final AppDB db;
 
-  SecurityService.forDatabase(this.db);
-  static final SecurityService instance = SecurityService.forDatabase(
-    AppDB.instance,
-  );
+  SecurityService._(this.db);
+  static final SecurityService instance = SecurityService._(AppDB.instance);
 
   /// Creates a service bound to a specific (test) database.
-  @visibleForTesting
-  SecurityService.forTesting(this.db);
+  SecurityService.forTesting(AppDB db) : this._(db);
 
   Future<int> insertSecurity(SecurityInDB security) async {
     final res = await db.into(db.securities).insert(security);
@@ -37,9 +33,16 @@ class SecurityService {
   }
 
   Future<int> deleteSecurity(String securityId) {
-    return (db.delete(
-      db.securities,
-    )..where((tbl) => tbl.id.equals(securityId))).go();
+    // The upstream cascading foreign key would also erase historical positions.
+    return db.customUpdate(
+      'DELETE FROM securities WHERE id = ?1 '
+      'AND NOT EXISTS (SELECT 1 FROM holdingSnapshots WHERE securityID = ?1) '
+      'AND NOT EXISTS (SELECT 1 FROM holdings WHERE securityID = ?1) '
+      'AND NOT EXISTS (SELECT 1 FROM transactions WHERE securityID = ?1)',
+      variables: [Variable.withString(securityId)],
+      updates: {db.securities, db.securityPrices},
+      updateKind: UpdateKind.delete,
+    );
   }
 
   Stream<List<SecurityInDB>> getSecurities() {

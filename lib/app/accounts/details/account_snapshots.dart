@@ -215,7 +215,7 @@ class _SnapshotTile extends StatelessWidget {
             if (data.savedValue case final total?)
               TrailingValue(
                 amount: total,
-                currency: account.currency,
+                currency: data.displayCurrency(account.currency),
                 secondary: Text(
                   t.ferux_portfolio.saved_value,
                   style: theme.textTheme.bodySmall,
@@ -268,6 +268,8 @@ class _SnapshotTile extends StatelessWidget {
 
   Future<void> _showSavedPrices(BuildContext context) {
     final t = Translations.of(context);
+    final currency = data.displayCurrency(account.currency);
+
     return showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -280,14 +282,19 @@ class _SnapshotTile extends StatelessWidget {
               subtitle: Text(DateFormat.yMMMd().add_Hms().format(data.date)),
               trailing: CurrencyDisplayer(
                 amountToConvert: data.savedValue!,
-                currency: account.currency,
+                currency: currency,
               ),
             ),
+            if (data.currenciesInferred)
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: Text(t.ferux_portfolio.inferred_currencies),
+              ),
             ListTile(
               title: Text(t.assets.holdings.snapshots.cash_label),
               trailing: CurrencyDisplayer(
                 amountToConvert: data.cash,
-                currency: account.currency,
+                currency: currency,
               ),
             ),
             for (final p in data.positions)
@@ -296,16 +303,18 @@ class _SnapshotTile extends StatelessWidget {
                 subtitle: BlurBasedOnPrivateMode(
                   child: Text(
                     [
-                      '${_plainNumber(p.quantity)} × ${_plainNumber(p.valuation!.price)} ${p.security.currencyId}',
-                      if (p.security.currencyId != account.currencyId)
-                        '1 ${p.security.currencyId} = ${_plainNumber(p.valuation!.rate)} ${account.currencyId}',
+                      '${_plainNumber(p.quantity)} × ${_plainNumber(p.valuation!.price)} ${p.valuation!.securityCurrency}',
+                      if (p.valuation!.securityCurrency != currency.code)
+                        '1 ${p.valuation!.securityCurrency} = ${_plainNumber(p.valuation!.rate)} ${currency.code}'
+                      else if (p.valuation!.inferred && p.valuation!.rate != 1)
+                        '${t.currencies.exchange_rate} · ${_plainNumber(p.valuation!.rate)}',
                     ].join('\n'),
                   ),
                 ),
                 trailing: CurrencyDisplayer(
                   amountToConvert:
                       p.quantity * p.valuation!.price * p.valuation!.rate,
-                  currency: account.currency,
+                  currency: currency,
                 ),
               ),
           ],

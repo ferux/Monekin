@@ -54,7 +54,7 @@ void main() {
         );
         expect(
           await database.customSelect('SELECT * FROM ferux_migrations').get(),
-          hasLength(6),
+          hasLength(7),
         );
       },
     );
@@ -231,7 +231,7 @@ void main() {
     expect(await database.select(database.transactions).get(), original);
     expect(
       await database.customSelect('SELECT * FROM ferux_migrations').get(),
-      hasLength(6),
+      hasLength(7),
     );
   });
 
