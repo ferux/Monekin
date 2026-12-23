@@ -3,7 +3,7 @@ import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/shared/key_value_pair.dart';
 import 'package:monekin/core/database/services/shared/key_value_service.dart';
 import 'package:monekin/core/database/sql/initial/seed.dart';
-import 'package:monekin/core/models/transaction/purchase_receipt.dart';
+import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/main.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -115,8 +115,8 @@ class UserSettingService
   );
   static UserSettingService get instance => _instance;
 
-  final _rateDirection = ValueNotifier(PurchaseRateDirection.direct);
-  ValueListenable<PurchaseRateDirection> get purchaseRateDirection =>
+  final _rateDirection = ValueNotifier(ExchangeRateDirection.direct);
+  ValueListenable<ExchangeRateDirection> get exchangeRateDirection =>
       _rateDirection;
 
   @override
@@ -129,12 +129,12 @@ class UserSettingService
         )
         .getSingleOrNull();
     _rateDirection.value =
-        row?.read<String>('value') == PurchaseRateDirection.indirect.name
-        ? PurchaseRateDirection.indirect
-        : PurchaseRateDirection.direct;
+        row?.read<String>('value') == ExchangeRateDirection.indirect.name
+        ? ExchangeRateDirection.indirect
+        : ExchangeRateDirection.direct;
   }
 
-  Future<void> setPurchaseRateDirection(PurchaseRateDirection direction) async {
+  Future<void> setExchangeRateDirection(ExchangeRateDirection direction) async {
     await db.customStatement(
       "INSERT OR REPLACE INTO ferux_settings (key, value) VALUES ('purchaseRateDirection', ?)",
       [direction.name],
@@ -145,7 +145,7 @@ class UserSettingService
   /// Restores the settings to their initial values. The language and
   /// appearance settings are only restored if [includeAppearance] is `true`.
   Future<void> resetSettings({required bool includeAppearance}) async {
-    await setPurchaseRateDirection(PurchaseRateDirection.direct);
+    await setExchangeRateDirection(ExchangeRateDirection.direct);
 
     for (final key in SettingKey.values) {
       if (!includeAppearance && _appearanceSettings.contains(key)) continue;

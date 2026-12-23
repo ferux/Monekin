@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
 import 'package:monekin/app/transactions/form/widgets/transaction_form_amount_block.dart';
+import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
+import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/supported-icon/icon_displayer.dart';
+import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/core/presentation/animations/animated_expanded.dart';
 import 'package:monekin/core/presentation/animations/shake_widget.dart';
 import 'package:monekin/core/presentation/app_colors.dart';
@@ -69,13 +72,32 @@ class _DualLegBody extends StatelessWidget {
     final topOut = c.dualLegTopIsOutflow;
     final custom = c.customTransferAmounts;
 
-    Widget buildLegs(double rate) {
+    Widget buildLegs(double? referenceRate) {
+      final rate = referenceRate ?? 1;
       final sourceAmount = c.transactionValue.abs();
-      final defaultDest = sourceAmount * rate;
-      final destAmount = c.valueInDestinyToNumber ?? defaultDest;
-      final appliedRate =
-          custom && c.valueInDestinyToNumber != null && sourceAmount > 0
-          ? destAmount / sourceAmount
+      final defaultDest = differentCurrency
+          ? (sourceAmount * rate).roundWithDecimals(
+              effectiveTo.currency.decimalPlaces,
+            )
+          : sourceAmount;
+      final override = c.valueInDestinyToNumber;
+      final destAmount = override ?? defaultDest;
+      final applied =
+          differentCurrency && (override != null || referenceRate != null)
+          ? TransactionExchange.between(
+              source: effectiveFrom.currency,
+              sent: sourceAmount,
+              destination: effectiveTo.currency,
+              received: destAmount,
+            )
+          : null;
+      final reference = differentCurrency && referenceRate != null
+          ? TransactionExchange.between(
+              source: effectiveFrom.currency,
+              sent: 1,
+              destination: effectiveTo.currency,
+              received: referenceRate,
+            )
           : null;
 
       void openAmount({required bool isSource}) {
@@ -130,8 +152,19 @@ class _DualLegBody extends StatelessWidget {
                   active: custom,
                   onPressed: () => c.setCustomTransferAmounts(!custom),
                 ),
-                if (differentCurrency)
-                  _FxChip(rate: rate, appliedRate: appliedRate),
+                if (reference != null &&
+                    (applied == null || destAmount != defaultDest))
+                  _FxChip(
+                    label: t.currencies.exchange_rate,
+                    exchange: reference,
+                  ),
+                if (applied != null)
+                  _FxChip(
+                    label: override != null
+                        ? t.ferux_fx.effective_rate
+                        : t.currencies.exchange_rate,
+                    exchange: applied,
+                  ),
                 if (showDifference)
                   _InfoChip(
                     label:
@@ -166,7 +199,12 @@ class _DualLegBody extends StatelessWidget {
     if (differentCurrency) {
       return StreamBuilder<double>(
         stream: c.transferRate,
-        builder: (context, snap) => buildLegs(snap.data ?? 1),
+        key: ValueKey((
+          effectiveFrom.currency.code,
+          effectiveTo.currency.code,
+          c.date,
+        )),
+        builder: (context, snap) => buildLegs(snap.data),
       );
     }
 
@@ -484,10 +522,9 @@ class _CustomAmountsChip extends StatelessWidget {
 }
 
 class _InfoChip extends StatelessWidget {
-  const _InfoChip({required this.label, this.icon});
+  const _InfoChip({required this.label});
 
   final String label;
-  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -500,21 +537,11 @@ class _InfoChip extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            if (icon != null)
-              Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
-            Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              style: theme.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );
@@ -522,27 +549,21 @@ class _InfoChip extends StatelessWidget {
 }
 
 class _FxChip extends StatelessWidget {
-  const _FxChip({required this.rate, this.appliedRate});
+  const _FxChip({required this.exchange, required this.label});
 
-  final double rate;
-  final double? appliedRate;
-
-  String _formatRate(double rate) => UINumberFormatter.decimal(
-    amountToConvert: rate,
-    decimalDigits: 4,
-  ).getFormattedAmount();
+  final TransactionExchange exchange;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
-    final t = Translations.of(context);
-    final appliedRate = this.appliedRate;
-    final label = appliedRate == null
-        ? _formatRate(rate)
-        : '${_formatRate(rate)} · ${_formatRate(appliedRate)} ${t.assets.holdings.rate_effective}';
-
-    return Tooltip(
-      message: t.currencies.exchange_rate,
-      child: _InfoChip(icon: Icons.swap_horiz_rounded, label: label),
+    final theme = Theme.of(context);
+    return DefaultTextStyle(
+      style: theme.textTheme.labelLarge!,
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [Text(label), TransactionRate(exchange)],
+      ),
     );
   }
 }

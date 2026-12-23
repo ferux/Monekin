@@ -131,6 +131,7 @@
   },
   "FERUX_FX": {
     "effective_rate": "Effective rate",
+    "received_amount": "Received",
     "rate_direction": "Exchange rate direction",
     "rate_example": "10 EUR purchase · 11 USD charge\n{{rate}}",
     "direct": "Direct",

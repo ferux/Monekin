@@ -9,7 +9,7 @@ import 'package:monekin/app/securities/widgets/security_avatar.dart';
 import 'package:monekin/app/transactions/details/utils/show_pay_modal.dart';
 import 'package:monekin/app/transactions/details/widgets/linked_transactions.dart';
 import 'package:monekin/app/transactions/details/widgets/translucent_transaction_status_card.dart';
-import 'package:monekin/app/transactions/widgets/purchase_rate.dart';
+import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/services/account/asset_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
@@ -317,6 +317,7 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
 
         final row = snapshot.data!;
         final transaction = row.transaction;
+        final exchange = transaction.exchange;
         final linked = row.group != null || row.parent != null;
 
         final transactionDetailsActions = TransactionViewActionService()
@@ -549,7 +550,10 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                               if (transaction.purchaseReceipt
                                   case final receipt?) ...[
                                 LabelValueInfoItem(
-                                  value: PurchaseAmount(receipt),
+                                  value: ConversionAmount(
+                                    receipt.amount,
+                                    receipt.currency,
+                                  ),
                                   label: t.ferux_fx.purchase_amount,
                                 ),
                                 LabelValueInfoItem(
@@ -561,12 +565,20 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                                       ? t.ferux_fx.estimated_charge
                                       : t.ferux_fx.account_charge,
                                 ),
-                                if (receipt.effectiveRate(transaction.value) !=
-                                    null)
+                              ],
+                              if (exchange != null) ...[
+                                if (transaction.isTransfer)
                                   LabelValueInfoItem(
-                                    label: t.ferux_fx.effective_rate,
-                                    value: PurchaseRate(transaction),
+                                    label: t.ferux_fx.received_amount,
+                                    value: ConversionAmount(
+                                      exchange.received,
+                                      exchange.destination,
+                                    ),
                                   ),
+                                LabelValueInfoItem(
+                                  label: t.ferux_fx.effective_rate,
+                                  value: TransactionRate(exchange),
+                                ),
                               ],
                               if (transaction.securityID != null) ...[
                                 LabelValueInfoItem(
@@ -653,6 +665,9 @@ class _TransactionDetailsPageState extends State<TransactionDetailsPage> {
                               .ensureAndGetPreferredCurrency(),
                           builder: (context, snapshot) {
                             if (transaction.purchaseReceipt != null ||
+                                (transaction.isTransfer &&
+                                    exchange?.destination.code ==
+                                        snapshot.data?.code) ||
                                 !snapshot.hasData ||
                                 snapshot.data!.code ==
                                     transaction.account.currencyId) {

@@ -13,6 +13,7 @@ import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/transaction/purchase_receipt.dart';
+import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 
 void main() {
@@ -89,6 +90,38 @@ void main() {
 
   tearDown(() => db.close());
 
+  test('an exchange needs two valid amounts in different currencies', () {
+    for (final amount in [null, 0.0, -1.0, double.infinity, double.nan]) {
+      expect(
+        TransactionExchange.between(
+          source: euro,
+          sent: 100,
+          destination: ruble,
+          received: amount,
+        ),
+        isNull,
+      );
+    }
+    expect(
+      TransactionExchange.between(
+        source: euro,
+        sent: 0,
+        destination: ruble,
+        received: 10,
+      ),
+      isNull,
+    );
+    expect(
+      TransactionExchange.between(
+        source: euro,
+        sent: 100,
+        destination: euro,
+        received: 90,
+      ),
+      isNull,
+    );
+  });
+
   test('link changes refresh the parent without editing its debit', () async {
     await service.insertTransaction(expense());
     await service.insertTransaction(expense(charge: 50).copyWith(id: 'extra'));
@@ -151,22 +184,26 @@ void main() {
     expect(converted.estimated, isTrue);
   });
 
-  test('effective rate uses the confirmed debit per unit of receipt', () {
-    final original = PurchaseReceipt(
-      amount: 10,
-      currency: euro,
-      estimatedCharge: false,
+  test('effective rate uses the confirmed debit per unit of receipt', () async {
+    await service.saveTransactionWithDetails(
+      expense(charge: 22),
+      isEdit: false,
+      tagIds: [],
+      purchaseReceipt: receipt(estimated: false),
     );
-    expect(original.effectiveRate(-11), 1.1);
-    const inverse = PurchaseRateDirection.indirect;
-    expect(original.effectiveRate(-11, direction: inverse), 10 / 11);
-    expect(original.effectiveRate(-3, direction: inverse), 10 / 3);
-    expect(original.effectiveRate(0, direction: inverse), isNull);
-    expect(receipt().effectiveRate(-2000, direction: inverse), isNull);
-    expect(original.effectiveRate(-10.25), 1.025);
-    expect(original.effectiveRate(0), isNull);
-    expect(original.effectiveRate(double.nan), isNull);
-    expect(receipt().effectiveRate(-2000), isNull);
+    final tx = (await service.getTransactionById('expense').first)!;
+    expect(tx.exchange!.quote(ExchangeRateDirection.direct), (
+      base: 'EUR',
+      rate: 1.1,
+      quote: 'RUB',
+    ));
+    expect(tx.exchange!.quote(ExchangeRateDirection.indirect), (
+      base: 'RUB',
+      rate: 20 / 22,
+      quote: 'EUR',
+    ));
+    tx.purchaseReceipt = receipt();
+    expect(tx.exchange, isNull);
   });
 
   test(
