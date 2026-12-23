@@ -46,7 +46,7 @@ void main() {
 
       final db = AppDB.forTesting(NativeDatabase(file));
       addTearDown(db.close);
-      expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+      expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
       expect(
         await db
             .customSelect('PRAGMA user_version')
@@ -75,7 +75,7 @@ void main() {
     await expectLater(
       migrateFerux(
         db,
-        latestVersion: 6,
+        latestVersion: 7,
         loadMigration: (_) async => '''
           CREATE TABLE ferux_test (id INTEGER PRIMARY KEY);
           INSERT INTO ferux_missing_table VALUES (1);
@@ -84,7 +84,7 @@ void main() {
       throwsException,
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
     expect(
       await db
           .customSelect(
@@ -99,13 +99,13 @@ void main() {
     final db = AppDB.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
     await migrateFerux(
       db,
       loadMigration: (_) async => throw StateError('Unexpected migration'),
     );
 
-    expect(await _appliedVersions(db), [1, 2, 3, 4, 5]);
+    expect(await _appliedVersions(db), [1, 2, 3, 4, 5, 6]);
   });
 
   test('refuses to open a database with a future Ferux version', () async {
@@ -115,7 +115,7 @@ void main() {
     final file = File('${directory.path}/future.db');
     final db = AppDB.forTesting(NativeDatabase(file));
     try {
-      await db.customStatement('INSERT INTO ferux_migrations VALUES (6)');
+      await db.customStatement('INSERT INTO ferux_migrations VALUES (7)');
     } finally {
       await db.close();
     }
