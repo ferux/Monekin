@@ -10,6 +10,7 @@ SnackbarParams transactionWriteError(
 }) {
   final message = switch (error) {
     InsufficientUnitsException() => t.assets.holdings.not_enough_units,
+    SnapshotTradePostingException() => t.transaction.list.snapshot_trade,
     FutureTradeException() => t.transaction.list.future_trade(
       action: t.transaction.next_payments.accept_today,
     ),

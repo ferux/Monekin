@@ -721,6 +721,7 @@
       "write_failed": "Couldn’t save the changes. Check the transactions and try again.",
       "category_unavailable": "Only income and expenses can have categories. Remove transfers and investments from the selection and try again.",
       "future_trade": "This trade is scheduled for a future date. Wait until it’s due or choose “{{action}}” to record it today.",
+      "snapshot_trade": "This account uses snapshots. Switch to Transactions to post a trade or move it across the latest snapshot date.",
       "BULK_EDIT": {
         "dates": "Edit dates",
         "categories": "Edit categories",

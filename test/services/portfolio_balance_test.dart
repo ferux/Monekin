@@ -138,7 +138,7 @@ void main() {
         transactions.updateTransaction(
           buildAcceptedTransaction(pending, datetime: DateTime.now()),
         ),
-        throwsA(isA<InsufficientUnitsException>()),
+        throwsA(isA<SnapshotTradePostingException>()),
       );
 
       expect(
@@ -156,7 +156,7 @@ void main() {
       );
       await expectLater(
         transactions.updateStatus(pending.id, TransactionStatus.reconciled),
-        throwsA(isA<InsufficientUnitsException>()),
+        throwsA(isA<SnapshotTradePostingException>()),
       );
       expect(
         (await transactions.getTransactionById(pending.id).first)!.status,
@@ -170,6 +170,98 @@ void main() {
       await checkBalances(account, DateTime.now(), 100);
     },
   );
+
+  for (final soldInSnapshot in [false, true]) {
+    test(
+      'a covered sale cannot post in Holdings (sold in snapshot: $soldInSnapshot)',
+      () async {
+        final id = 'covered-$soldInSnapshot';
+        final account = await open(
+          id,
+          initial: 100,
+          tracking: AccountTrackingMode.transactions,
+        );
+        final transactions = TransactionService.instance;
+        await SecurityService.instance.insertSecurity(
+          SecurityInDB(
+            id: id,
+            name: id,
+            type: SecurityType.stock,
+            currencyId: 'USD',
+            currentPrice: 10,
+          ),
+        );
+        final now = DateTime.now();
+        await holdings.buy(
+          accountId: id,
+          securityId: id,
+          quantity: 2,
+          pricePerUnit: 10,
+          date: now.subtract(const Duration(hours: 2)),
+        );
+        await transactions.insertTransaction(
+          TransactionInDB(
+            id: id,
+            date: now.add(const Duration(days: 1)),
+            accountID: id,
+            securityID: id,
+            quantity: -2,
+            pricePerUnit: 10,
+            value: 20,
+            type: TransactionType.investment,
+            isHidden: false,
+            status: TransactionStatus.pending,
+          ),
+        );
+        // Load before switching modes to exercise a stale editor as well.
+        final pending = (await transactions.getTransactionById(id).first)!;
+        await holdings.convertTrackingMode(
+          accountId: id,
+          to: AccountTrackingMode.holdings,
+          date: now.subtract(const Duration(hours: 1)),
+          snapshotCash: 80,
+        );
+        await accounts.updateAccount(
+          account.copyWith(trackingMode: AccountTrackingMode.holdings),
+        );
+        if (soldInSnapshot) {
+          await holdings.saveAccountSnapshot(
+            accountId: id,
+            date: now.subtract(const Duration(minutes: 1)),
+            cash: 100,
+            positions: [],
+          );
+        }
+        final switched = (await accounts.getAccountById(id).first)!;
+        await checkBalances(switched, now, 100);
+        final accepted = buildAcceptedTransaction(pending, datetime: now);
+        await expectLater(
+          transactions.updateTransaction(accepted),
+          throwsA(isA<SnapshotTradePostingException>()),
+        );
+        expect(
+          (await transactions.getTransactionById(id).first)!.status,
+          TransactionStatus.pending,
+        );
+        expect(
+          (await holdings.getHolding(id, id).first)?.quantity ?? 0,
+          soldInSnapshot ? 0 : 2,
+        );
+        await checkBalances(switched, now, 100);
+
+        await holdings.convertTrackingMode(
+          accountId: id,
+          to: AccountTrackingMode.transactions,
+        );
+        await accounts.updateAccount(account);
+        await checkBalances(account, now, 100);
+        expect((await holdings.getHolding(id, id).first)!.quantity, 2);
+        expect(await transactions.updateTransaction(accepted), 1);
+        expect(await holdings.getHolding(id, id).first, isNull);
+        await checkBalances(account, now, 100);
+      },
+    );
+  }
 
   test('balance charts stay at local midnight through both clock changes', () {
     for (final start in [DateTime(2026, 3, 7), DateTime(2026, 10, 31)]) {

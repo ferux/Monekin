@@ -173,6 +173,34 @@ class TransactionService {
         old.status == next.status;
   }
 
+  static bool _isPostedTrade(TransactionInDB row) =>
+      row.type.isInvestment &&
+      row.securityID != null &&
+      row.intervalPeriod == null &&
+      row.status != TransactionStatus.pending &&
+      row.status != TransactionStatus.voided;
+
+  Future<void> _validateTradePosting(
+    TransactionInDB? previous,
+    TransactionInDB next,
+  ) async {
+    if (!_isPostedTrade(next)) return;
+
+    // A correction to an existing trade keeps its account, instrument and
+    // direction. Accepting a pending occurrence always posts a new cash flow.
+    final wasPosted =
+        previous != null &&
+        _isPostedTrade(previous) &&
+        previous.accountID == next.accountID &&
+        previous.securityID == next.securityID &&
+        previous.quantity?.sign == next.quantity?.sign;
+    await _holdings.validateTradePosting(
+      next.accountID,
+      next.date,
+      previouslyPostedAt: wasPosted ? previous.date : null,
+    );
+  }
+
   Future<int> _writeTransaction(
     TransactionInDB transaction, {
     required bool isEdit,
@@ -185,13 +213,7 @@ class TransactionService {
       if (previous == null) return 0;
     }
 
-    if (transaction.type.isInvestment &&
-        transaction.securityID != null &&
-        transaction.intervalPeriod == null &&
-        transaction.status != TransactionStatus.pending &&
-        transaction.status != TransactionStatus.voided) {
-      HoldingService.validateTradeDate(transaction.date);
-    }
+    await _validateTradePosting(previous, transaction);
 
     if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
       final account = await (db.select(

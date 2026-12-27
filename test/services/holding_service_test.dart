@@ -18,6 +18,8 @@ import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
+import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
   late AppDB db;
@@ -269,14 +271,14 @@ void main() {
 
         await expectLater(
           transactions.updateStatus(sale.id, TransactionStatus.reconciled),
-          throwsA(isA<InsufficientUnitsException>()),
+          throwsA(isA<SnapshotTradePostingException>()),
         );
         await expectLater(
           transactions.updateTransactions([
             trade('buy', 3, 2),
             sale.copyWith(status: const Value(TransactionStatus.reconciled)),
           ]),
-          throwsA(isA<InsufficientUnitsException>()),
+          throwsA(isA<SnapshotTradePostingException>()),
         );
         expect(
           await db.select(db.transactions).get(),
@@ -296,6 +298,196 @@ void main() {
         );
       },
     );
+
+    test('a snapshot account rejects direct trades even with enough earlier purchases', () async {
+      const broker = 'snapshot-direct';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await insertTrade(
+        account: broker,
+        quantity: 5,
+        price: 10,
+        date: DateTime(2026, 1, 1),
+      );
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 1, 2),
+        positions: [(securityId: securityId, quantity: 5, avgCostPrice: 10)],
+        cash: 50,
+      );
+      final before = await db.select(db.transactions).getSingle();
+      final mirror = await db.select(db.holdings).getSingle();
+      final blocked = throwsA(
+        isA<SnapshotTradePostingException>().having(
+          (error) => transactionWriteError(t, error).title,
+          'message',
+          t.transaction.list.snapshot_trade,
+        ),
+      );
+
+      await expectLater(
+        service.buy(
+          accountId: broker,
+          securityId: securityId,
+          quantity: 1,
+          pricePerUnit: 10,
+        ),
+        blocked,
+      );
+      await expectLater(
+        service.sell(
+          accountId: broker,
+          securityId: securityId,
+          quantity: 1,
+          pricePerUnit: 10,
+        ),
+        blocked,
+      );
+      for (final units in [1.0, -1.0]) {
+        final row = trade('new', units, 3).copyWith(accountID: broker);
+        await expectLater(transactions.insertTransaction(row), blocked);
+        await expectLater(
+          transactions.saveTransactionWithDetails(
+            row,
+            isEdit: false,
+            tagIds: [],
+          ),
+          blocked,
+        );
+      }
+      expect(await db.select(db.transactions).getSingle(), before);
+      expect(await db.select(db.holdings).getSingle(), mirror);
+
+      await expectLater(
+        transactions.updateTransaction(
+          before.copyWith(date: DateTime(2026, 1, 3)),
+        ),
+        blocked,
+      );
+      await transactions.updateTransaction(
+        before.copyWith(date: DateTime(2026, 1, 1, 1)),
+      );
+      await transactions.updateTransaction(
+        before.copyWith(notes: const Value('Historic buy')),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).notes,
+        'Historic buy',
+      );
+      expect(await db.select(db.holdings).getSingle(), mirror);
+    });
+
+    for (final units in [1.0, -1.0]) {
+      test(
+        'a posted $units trade must stay on the same side of the effective snapshot',
+        () async {
+          const broker = 'snapshot-boundary';
+          await insertAccount(broker, AccountTrackingMode.holdings);
+          final boundary = DateTime(2026, 1, 4);
+          final later = boundary.add(const Duration(milliseconds: 1));
+          await insertTrade(
+            account: broker,
+            quantity: 5,
+            price: 10,
+            date: DateTime(2026),
+          );
+          final before = trade('before', units, 3).copyWith(accountID: broker);
+          final after = trade('after', units, 5).copyWith(accountID: broker);
+          await db.into(db.transactions).insert(before);
+          await db.into(db.transactions).insert(after);
+          await saveSnapshot(
+            accountId: broker,
+            date: DateTime(2026, 1, 2),
+            positions: [],
+          );
+          await saveSnapshot(
+            accountId: broker,
+            date: boundary,
+            positions: [
+              (securityId: securityId, quantity: 4, avgCostPrice: 10),
+            ],
+            cash: 60,
+          );
+          final mirror = await db.select(db.holdings).getSingle();
+
+          final atBoundary = before.copyWith(date: boundary);
+          await transactions.updateTransaction(atBoundary);
+          await expectLater(
+            transactions.updateTransaction(atBoundary.copyWith(date: later)),
+            throwsA(isA<SnapshotTradePostingException>()),
+          );
+          await expectLater(
+            transactions.updateTransactions([
+              atBoundary.copyWith(notes: const Value('must roll back')),
+              after.copyWith(date: boundary),
+            ]),
+            throwsA(isA<SnapshotTradePostingException>()),
+          );
+          final rows = await db.select(db.transactions).get();
+          expect(rows, containsAll([atBoundary, after]));
+          expect(await db.select(db.holdings).getSingle(), mirror);
+        },
+      );
+
+      for (final status in [
+        TransactionStatus.pending,
+        TransactionStatus.voided,
+      ]) {
+        test(
+          'snapshot mode rejects posting $units units from $status and rolls back the batch',
+          () async {
+            const broker = 'snapshot-post';
+            await insertAccount(broker, AccountTrackingMode.holdings);
+            await insertTrade(
+              account: broker,
+              quantity: 2,
+              price: 10,
+              date: DateTime(2026),
+            );
+            await saveSnapshot(
+              accountId: broker,
+              date: DateTime(2026, 1, 2),
+              positions: [
+                (securityId: securityId, quantity: 2, avgCostPrice: 10),
+              ],
+              cash: 80,
+            );
+            final scheduled = trade(
+              'scheduled',
+              units,
+              3,
+            ).copyWith(accountID: broker, status: Value(status));
+            await db.into(db.transactions).insert(scheduled);
+            final other = trade('other', 1, 1);
+            await transactions.insertTransaction(other);
+            final rows = await db.select(db.transactions).get();
+            final mirrors = await db.select(db.holdings).get();
+
+            final blocked = throwsA(isA<SnapshotTradePostingException>());
+            await expectLater(
+              transactions.updateStatus(scheduled.id, null),
+              blocked,
+            );
+            await expectLater(
+              transactions.updateTransactions([
+                trade('other', 4, 1),
+                scheduled.copyWith(
+                  status: const Value(TransactionStatus.reconciled),
+                ),
+              ]),
+              blocked,
+            );
+            expect(
+              await db.select(db.transactions).get(),
+              unorderedEquals(rows),
+            );
+            expect(
+              await db.select(db.holdings).get(),
+              unorderedEquals(mirrors),
+            );
+          },
+        );
+      }
+    }
 
     test('old deficits can shrink in snapshot mode without changing the mirrored position', () async {
       const broker = 'repair';
@@ -850,7 +1042,14 @@ void main() {
       await transactions.updateTransactions([
         trade.copyWith(status: const Value(TransactionStatus.voided)),
       ]);
-      await transactions.updateStatus(trade.id, null);
+      await expectLater(
+        transactions.updateStatus(trade.id, null),
+        throwsA(isA<SnapshotTradePostingException>()),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).status,
+        TransactionStatus.voided,
+      );
       expect((await service.getHolding(broker, securityId).first)!.quantity, 7);
     });
   });

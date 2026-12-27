@@ -28,6 +28,10 @@ class FutureTradeException implements Exception {
   const FutureTradeException();
 }
 
+class SnapshotTradePostingException implements Exception {
+  const SnapshotTradePostingException();
+}
+
 /// Keep the displayed quantity separate from rounding error and a restored
 /// sale's existing shortfall. Neither becomes additional units in the ledger.
 class SaleLimit {
@@ -630,6 +634,7 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
+      await validateTradePosting(accountId, tradeDate);
       await _recordTrade(
         accountId: accountId,
         securityId: securityId,
@@ -668,6 +673,7 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
+      await validateTradePosting(accountId, tradeDate);
       final limit = await saleLimit(
         accountId: accountId,
         securityId: securityId,
@@ -744,6 +750,47 @@ class HoldingService {
             TransactionStatus.voided,
             TransactionStatus.pending,
           ]));
+
+  /// Read the persisted mode inside the write transaction. Conversion writes
+  /// its zero-cash opening position separately before the account mode changes.
+  Future<void> validateTradePosting(
+    String accountId,
+    DateTime date, {
+    DateTime? previouslyPostedAt,
+  }) async {
+    if (previouslyPostedAt?.isAtSameMomentAs(date) == true) return;
+
+    final account = await (db.select(
+      db.accounts,
+    )..where((row) => row.id.equals(accountId))).getSingle();
+    if (account.trackingMode == AccountTrackingMode.holdings) {
+      final now = _now();
+      if (previouslyPostedAt == null || previouslyPostedAt.isAfter(now)) {
+        throw const SnapshotTradePostingException();
+      }
+
+      // Use the cash balance's exact boundary. Only postings strictly after
+      // the effective snapshot contribute cash on top of its recorded amount.
+      final crossing = await db
+          .customSelect(
+            '''
+        SELECT 1 FROM accountSnapshots anchor
+        WHERE anchor.id = (${latestSnapshotIdSql('?1', '?2')})
+          AND (julianday(?3) > julianday(anchor.date))
+           <> (julianday(?4) > julianday(anchor.date))
+        ''',
+            variables: [
+              Variable.withString(accountId),
+              Variable.withDateTime(now),
+              Variable.withDateTime(previouslyPostedAt),
+              Variable.withDateTime(date),
+            ],
+          )
+          .getSingleOrNull();
+      if (crossing != null) throw const SnapshotTradePostingException();
+    }
+    validateTradeDate(date);
+  }
 
   /// New postings must already be effective. Scheduled trades stay pending.
   static void validateTradeDate(DateTime date) {
