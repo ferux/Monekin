@@ -130,7 +130,7 @@ class DatePeriodState {
         );
 
         return (
-          currentEndDate.subtract(Duration(days: datePeriod.lastDays)),
+          currentEndDate.justDay(dayOffset: -datePeriod.lastDays),
           currentEndDate,
         );
 
