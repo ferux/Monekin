@@ -20,6 +20,10 @@ import 'package:rxdart/rxdart.dart';
 
 part 'portfolio_refresh.dart';
 
+class InsufficientUnitsException implements Exception {
+  const InsufficientUnitsException();
+}
+
 class FutureTradeException implements Exception {
   const FutureTradeException();
 }
@@ -583,21 +587,6 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
-      final existing = await _positionAt(
-        _now(),
-        accountId,
-        securityId,
-      ).getSingleOrNull();
-      final held = existing?.quantity ?? 0;
-      final cost = held * (existing?.avgCostPrice ?? 0);
-      final total = held + quantity;
-      await setHolding(
-        accountId: accountId,
-        securityId: securityId,
-        quantity: total,
-        avgCostPrice: (cost + quantity * pricePerUnit) / total,
-      );
-
       await _recordTrade(
         accountId: accountId,
         securityId: securityId,
@@ -608,6 +597,8 @@ class HoldingService {
         title: title,
         notes: notes,
       );
+
+      await recomputeHolding(accountId: accountId, securityId: securityId);
     });
   }
 
@@ -634,19 +625,12 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
-      final existing = await _positionAt(
-        _now(),
-        accountId,
-        securityId,
-      ).getSingleOrNull();
-      if (existing == null || quantity > existing.quantity + 0.0000001) return;
-
-      await setHolding(
+      final available = await availableUnitsForSale(
         accountId: accountId,
         securityId: securityId,
-        quantity: existing.quantity - quantity,
-        avgCostPrice: existing.avgCostPrice,
+        date: tradeDate,
       );
+      if (quantity > available + 0.0000001) return;
 
       await _recordTrade(
         accountId: accountId,
@@ -658,6 +642,8 @@ class HoldingService {
         title: title,
         notes: notes,
       );
+
+      await recomputeHolding(accountId: accountId, securityId: securityId);
     });
   }
 
@@ -716,37 +702,62 @@ class HoldingService {
             TransactionStatus.pending,
           ]));
 
-  /// Stored holdings are rebuilt on writes. A posted trade must already be
-  /// effective, otherwise it would need a scheduled rebuild when it falls due.
+  /// New postings must already be effective. Scheduled trades stay pending.
   static void validateTradeDate(DateTime date) {
     if (date.isAfter(DateTime.now())) throw const FutureTradeException();
   }
 
-  /// Replays every security trade of the (account, security) pair in date order
-  /// and returns the resulting position: buys move the weighted-average cost,
-  /// sells only shrink the quantity, and a position that closes leaves a
-  /// quantity of 0 so the next buy starts a fresh cost basis.
+  Future<List<TransactionInDB>> _effectiveTrades(
+    String accountId,
+    String securityId,
+  ) {
+    return (db.select(db.transactions)
+          ..where(
+            (t) =>
+                t.accountID.equals(accountId) &
+                t.securityID.equals(securityId) &
+                _countsAsTrade(t) &
+                t.date.julianday.isSmallerOrEqual(
+                  Variable.withDateTime(_now()).julianday,
+                ),
+          )
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.date.julianday),
+            (t) => OrderingTerm.asc(t.id),
+          ]))
+        .get();
+  }
+
+  /// Replay without the edited row, so an effective sale is counted back once
+  /// and a future or pending sale never increases the available quantity.
+  Future<double> availableUnitsForSale({
+    required String accountId,
+    required String securityId,
+    required DateTime date,
+    String? editingId,
+  }) async {
+    final trades = await _effectiveTrades(accountId, securityId);
+    var held = 0.0;
+    var limit = double.infinity;
+
+    for (final trade in trades) {
+      if (trade.id == editingId) continue;
+
+      // A backdated sale must leave enough units for later posted sales.
+      if (trade.date.isAfter(date) && held < limit) limit = held;
+
+      held += trade.quantity ?? 0;
+      if (held <= 0.0000001) held = 0;
+    }
+
+    return held < limit ? held : limit;
+  }
+
   Future<({double quantity, double avgCost})> _replayTrades(
     String accountId,
     String securityId,
   ) async {
-    final trades =
-        await (db.select(db.transactions)
-              ..where(
-                (t) =>
-                    t.accountID.equals(accountId) &
-                    t.securityID.equals(securityId) &
-                    _countsAsTrade(t) &
-                    t.date.julianday.isSmallerOrEqual(
-                      Variable.withDateTime(_now()).julianday,
-                    ),
-              )
-              ..orderBy([
-                (t) => OrderingTerm.asc(t.date.julianday),
-                (t) => OrderingTerm.asc(t.id),
-              ]))
-            .get();
-
+    final trades = await _effectiveTrades(accountId, securityId);
     double qty = 0;
     double avg = 0;
 

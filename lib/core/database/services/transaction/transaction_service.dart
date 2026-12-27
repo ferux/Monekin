@@ -181,6 +181,18 @@ class TransactionService {
         transaction.status != TransactionStatus.pending &&
         transaction.status != TransactionStatus.voided) {
       HoldingService.validateTradeDate(transaction.date);
+      final quantity = transaction.quantity ?? 0;
+      if (quantity < 0) {
+        final available = await _holdings.availableUnitsForSale(
+          accountId: transaction.accountID,
+          securityId: transaction.securityID!,
+          date: transaction.date,
+          editingId: previous?.id,
+        );
+        if (-quantity > available + 0.0000001) {
+          throw const InsufficientUnitsException();
+        }
+      }
     }
 
     if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {

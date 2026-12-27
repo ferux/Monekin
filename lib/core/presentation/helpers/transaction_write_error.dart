@@ -9,6 +9,7 @@ SnackbarParams transactionWriteError(
   String? fallback,
 }) {
   final message = switch (error) {
+    InsufficientUnitsException() => t.assets.holdings.not_enough_units,
     FutureTradeException() => t.transaction.list.future_trade(
       action: t.transaction.next_payments.accept_today,
     ),

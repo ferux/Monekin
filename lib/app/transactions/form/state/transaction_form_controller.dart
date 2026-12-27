@@ -153,9 +153,7 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController priceController = TextEditingController();
   bool _securityTradeIsSell;
 
-  /// Units held before this trade, used to cap a sell. Null until loaded.
-  double? _heldQuantity;
-  Future<void>? _heldQuantityLoad;
+  double? _saleLimit;
 
   // The price is in the security currency but the cash moves in the account
   // one. When they differ, the cash amount is its own field: filled in with
@@ -182,19 +180,8 @@ class TransactionFormController extends ChangeNotifier {
   SecurityInDB? get security => _security;
   bool get securityTradeIsBuy => !_securityTradeIsSell;
 
-  /// Units available to sell, counting back the units of the trade being
-  /// edited when they are part of the holding. Null until loaded.
-  double? get securityTradeAvailableUnits {
-    final held = _heldQuantity;
-    if (held == null) return null;
-    final edit = _transactionToEdit;
-    final editCountsInHolding =
-        edit != null &&
-        edit.recurrentInfo.isNoRecurrent &&
-        edit.status != TransactionStatus.pending &&
-        edit.status != TransactionStatus.voided;
-    return editCountsInHolding ? held - (edit.quantity ?? 0) : held;
-  }
+  /// Excludes the trade being edited. Null while its sale limit is loading.
+  double? get securityTradeAvailableUnits => _saleLimit;
 
   double get securityTradeQuantity =>
       double.tryParse(quantityController.text.trim().replaceAll(',', '.')) ?? 0;
@@ -291,7 +278,7 @@ class TransactionFormController extends ChangeNotifier {
     if (holding != null && holding.quantity > 1e-7) return;
 
     _security = null;
-    _heldQuantity = null;
+    _saleLimit = null;
     _safeNotify();
   }
 
@@ -379,8 +366,7 @@ class TransactionFormController extends ChangeNotifier {
       _checkSavedTradeTotal = true;
       tradeTotalController.text = _plainNumber(edit.value.abs());
       _fillForm(edit);
-      _heldQuantityLoad = _loadSecurity().then((_) => _loadHeldQuantity());
-      unawaited(_heldQuantityLoad);
+      unawaited(_loadSecurity().then((_) => _loadSaleLimit()));
       return;
     }
 
@@ -460,14 +446,12 @@ class TransactionFormController extends ChangeNotifier {
 
   void _onSecuritySelected(SecurityInDB security) {
     _security = security;
-    _heldQuantity = null;
     _securityCurrency = null;
     _securityToAccountRate = 1;
     _customTradeTotal = false;
     priceController.text = _plainNumber(security.currentPrice ?? 0);
+    _reloadSaleLimit();
     _safeNotify();
-    _heldQuantityLoad = _loadHeldQuantity();
-    unawaited(_heldQuantityLoad);
     unawaited(_loadTradeCurrencyAndRate());
     requestQuantityFocusAfterFrame();
   }
@@ -523,15 +507,31 @@ class TransactionFormController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> _loadHeldQuantity() async {
+  void _reloadSaleLimit() {
+    _saleLimit = null;
+    unawaited(_loadSaleLimit());
+  }
+
+  Future<void> _loadSaleLimit() async {
     final account = fromAccount;
     final security = _security;
+    final tradeDate = date;
     if (account == null || security == null) return;
-    final holding = await HoldingService.instance
-        .getHolding(account.id, security.id)
-        .first;
-    if (_disposed) return;
-    _heldQuantity = holding?.quantity ?? 0;
+
+    final available = await HoldingService.instance.availableUnitsForSale(
+      accountId: account.id,
+      securityId: security.id,
+      date: tradeDate,
+      editingId: _transactionToEdit?.id,
+    );
+    if (_disposed ||
+        fromAccount?.id != account.id ||
+        _security?.id != security.id ||
+        date != tradeDate) {
+      return;
+    }
+
+    _saleLimit = available;
     _safeNotify();
   }
 
@@ -1208,11 +1208,11 @@ class TransactionFormController extends ChangeNotifier {
       return;
     }
 
-    if (!securityTradeIsBuy) await _heldQuantityLoad;
+    if (!securityTradeIsBuy) await _loadSaleLimit();
     if (_disposed) return;
 
     final available = securityTradeAvailableUnits;
-    if (!securityTradeIsBuy && available != null && qty > available + 1e-7) {
+    if (!securityTradeIsBuy && (available == null || qty > available + 1e-7)) {
       MonekinSnackbar.warning(
         SnackbarParams(t.assets.holdings.not_enough_units),
       );
@@ -1422,6 +1422,7 @@ class TransactionFormController extends ChangeNotifier {
   void setDate(DateTime v) {
     final changedPurchaseDate = !DateUtils.isSameDay(date, v);
     date = v;
+    if (_security != null) _reloadSaleLimit();
     if (showsPurchaseReceipt && changedPurchaseDate) {
       _cancelPurchaseEstimate();
       _clearEstimatedCharge();
@@ -1456,6 +1457,7 @@ class TransactionFormController extends ChangeNotifier {
   void setFromAccount(Account? a) {
     final previous = fromAccount;
     fromAccount = a;
+    if (_security != null && previous?.id != a?.id) _reloadSaleLimit();
     if (previous?.currencyId != a?.currencyId) {
       if (transactionType.isTransfer && previous != null) {
         _transferCurrencyChanged(isSource: !dualLegFlowReversed);

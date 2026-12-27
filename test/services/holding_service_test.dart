@@ -374,6 +374,56 @@ void main() {
       },
     );
 
+    test(
+      'the write rechecks available units without counting the edited sale',
+      () async {
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 5,
+          price: 10,
+          date: now.subtract(const Duration(days: 3)),
+        );
+        await insertTrade(
+          quantity: -2,
+          price: 10,
+          date: now.subtract(const Duration(days: 1)),
+        );
+        final sale = (await db.select(db.transactions).get()).singleWhere(
+          (trade) => trade.quantity! < 0,
+        );
+        expect(
+          await service.availableUnitsForSale(
+            accountId: accountId,
+            securityId: securityId,
+            date: sale.date,
+            editingId: sale.id,
+          ),
+          5,
+        );
+
+        // Another sale posts while the first sale is open for editing.
+        await insertTrade(
+          quantity: -1,
+          price: 10,
+          date: now.subtract(const Duration(hours: 1)),
+        );
+        await expectLater(
+          transactions.updateTransaction(
+            sale.copyWith(quantity: const Value(-5), value: 50),
+          ),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        final saved = (await db.select(db.transactions).get()).singleWhere(
+          (t) => t.id == sale.id,
+        );
+        expect(saved, sale);
+        await transactions.updateTransaction(
+          sale.copyWith(quantity: const Value(-4), value: 40),
+        );
+        expect(await service.getHolding(accountId, securityId).first, isNull);
+      },
+    );
+
     test('bulk void and single status changes rebuild the position', () async {
       for (final day in [1, 2]) {
         await service.buy(
@@ -757,6 +807,46 @@ void main() {
       await insertAccount(accountId, AccountTrackingMode.transactions);
       await insertSecurity(securityId, currentPrice: 100);
     });
+
+    test(
+      'backdated buys and sells keep the cache aligned with the ledger',
+      () async {
+        Future<void> buy(int day, double price) => service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: price,
+          date: DateTime(2026, 1, day),
+        );
+        Future<void> sell(int day) => service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 15,
+          date: DateTime(2026, 1, day),
+        );
+        Future<void> verify(double quantity, double average) async {
+          final cached = await db.select(db.holdings).getSingle();
+          final position = (await service
+              .getHolding(accountId, securityId)
+              .first)!;
+          expect((cached.quantity, cached.avgCostPrice), (quantity, average));
+          expect(
+            (position.quantity, position.avgCostPrice),
+            (quantity, average),
+          );
+        }
+
+        await buy(2, 10);
+        await buy(5, 30);
+        await sell(1);
+        expect(await db.select(db.transactions).get(), hasLength(2));
+        await sell(4);
+        await verify(2, 30);
+        await buy(3, 10);
+        await verify(4, 20);
+      },
+    );
 
     test('sell refuses to trade more units than are held', () async {
       await service.buy(
