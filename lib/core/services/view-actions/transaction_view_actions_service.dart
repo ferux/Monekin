@@ -137,7 +137,7 @@ class TransactionViewActionService {
             );
           })
           .catchError((err) {
-            MonekinSnackbar.error(SnackbarParams.fromError(err));
+            MonekinSnackbar.error(transactionWriteError(t, err));
           });
     });
   }

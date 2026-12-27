@@ -51,44 +51,56 @@ class HoldingService {
        _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
        _securities = SecurityService.forTesting(db);
 
-  // Reuse the valuation replay for live positions. A restored holdings row
-  // can include a future trade, or be absent because of a future sale.
-  static String _tradeReplaySql(String tradesAccountFilter) =>
+  // Only cancel floating-point residue relative to the position being sold.
+  // An absolute allowance can discard a real acquisition or sell from zero.
+  static const _relativeTolerance = 1e-12;
+
+  static bool canSell(double quantity, double available) =>
+      quantity.isFinite &&
+      quantity > 0 &&
+      available > 0 &&
+      quantity - available <= available * _relativeTolerance;
+
+  // One chronology for limits, validation, current positions and valuation.
+  // At the same instant, buys fund sales regardless of their IDs.
+  static String _tradeReplaySql(
+    String tradeFilter, {
+    bool fullHistory = false,
+  }) =>
       '''
       WITH RECURSIVE posted AS (
         SELECT t.id, t.accountID, t.securityID, t.date, t.quantity, t.pricePerUnit
         FROM transactions t
-        JOIN accounts a ON a.id = t.accountID
+        ${fullHistory ? '' : "JOIN accounts a ON a.id = t.accountID AND a.trackingMode = 'transactions'"}
         WHERE t.type = 'N' AND t.securityID IS NOT NULL
-          AND a.trackingMode = 'transactions'
           AND t.intervalPeriod IS NULL
           AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
-          $tradesAccountFilter
+          $tradeFilter
       ),
       trades AS (
-        SELECT accountID, securityID,
+        SELECT id, accountID, securityID, julianday(date) AS instant,
           COALESCE(quantity, 0) AS q,
           COALESCE(pricePerUnit, 0) AS p,
           ROW_NUMBER() OVER (
-            PARTITION BY accountID, securityID ORDER BY julianday(date), id
+            PARTITION BY accountID, securityID ORDER BY julianday(date), quantity < 0, id
           ) AS rn
-        FROM posted WHERE julianday(date) <= julianday(?1)
+        FROM posted
+        ${fullHistory ? '' : 'WHERE julianday(date) <= julianday(?1)'}
       ),
-      -- Running weighted-average cost, mirroring `recomputeHolding`: buys move
-      -- the average, sells only shrink the quantity, and a position that closes
-      -- leaves a quantity of 0 so the next buy starts a fresh cost basis.
-      replay(accountID, securityID, rn, qty, avgCost) AS (
+      -- Track the shortfall of each sale separately from the displayed quantity.
+      replay(accountID, securityID, rn, qty, avgCost, shortfall) AS (
         SELECT accountID, securityID, rn,
-               CASE WHEN q > 0 THEN q ELSE 0 END,
-               CASE WHEN q > 0 THEN p ELSE 0 END
+               MAX(q, 0), CASE WHEN q > 0 THEN p ELSE 0 END, MAX(-q, 0)
         FROM trades WHERE rn = 1
         UNION ALL
         SELECT t.accountID, t.securityID, t.rn,
-               CASE WHEN t.q > 0 OR r.qty + t.q > 0.0000001
+               CASE WHEN r.qty + t.q > r.qty * $_relativeTolerance
                     THEN r.qty + t.q ELSE 0 END,
                CASE WHEN t.q > 0
                     THEN ((r.qty * r.avgCost) + (t.q * t.p)) / (r.qty + t.q)
-                    ELSE r.avgCost END
+                    ELSE r.avgCost END,
+               CASE WHEN -(r.qty + t.q) > r.qty * $_relativeTolerance
+                    THEN -(r.qty + t.q) ELSE 0 END
         FROM replay r
         JOIN trades t ON t.accountID = r.accountID
                      AND t.securityID = r.securityID
@@ -135,7 +147,7 @@ class HoldingService {
                p.accountID, p.securityID, p.qty, p.avgCost
         FROM tradedPosition p
         LEFT JOIN holdings h ON h.accountID = p.accountID AND h.securityID = p.securityID
-        WHERE p.qty > 0.0000001
+        WHERE p.qty > 0
       )
       SELECT s.*, p.id AS holdingId, p.accountID, p.securityID, p.quantity, p.avgCostPrice
       FROM positions p LEFT JOIN securities s ON s.id = p.securityID
@@ -630,7 +642,7 @@ class HoldingService {
         securityId: securityId,
         date: tradeDate,
       );
-      if (quantity > available + 0.0000001) return;
+      if (!canSell(quantity, available)) return;
 
       await _recordTrade(
         accountId: accountId,
@@ -675,7 +687,7 @@ class HoldingService {
       return;
     }
 
-    if (quantity <= 0.0000001) {
+    if (quantity <= 0) {
       await (db.delete(
         db.holdings,
       )..where((t) => t.id.equals(existing.id))).go();
@@ -707,124 +719,118 @@ class HoldingService {
     if (date.isAfter(DateTime.now())) throw const FutureTradeException();
   }
 
-  Future<List<TransactionInDB>> _effectiveTrades(
-    String accountId,
-    String securityId,
-  ) {
-    return (db.select(db.transactions)
-          ..where(
-            (t) =>
-                t.accountID.equals(accountId) &
-                t.securityID.equals(securityId) &
-                _countsAsTrade(t) &
-                t.date.julianday.isSmallerOrEqual(
-                  Variable.withDateTime(_now()).julianday,
-                ),
-          )
-          ..orderBy([
-            (t) => OrderingTerm.asc(t.date.julianday),
-            (t) => OrderingTerm.asc(t.id),
-          ]))
-        .get();
-  }
-
-  /// Replay without the edited row, so an effective sale is counted back once
-  /// and a future or pending sale never increases the available quantity.
+  /// When editing a sale, omit its old row and reserve the minimum balance
+  /// from the proposed sale instant through the remaining posted trades.
   Future<double> availableUnitsForSale({
     required String accountId,
     required String securityId,
     required DateTime date,
     String? editingId,
   }) async {
-    final trades = await _effectiveTrades(accountId, securityId);
-    var held = 0.0;
-    var limit = double.infinity;
-
-    for (final trade in trades) {
-      if (trade.id == editingId) continue;
-
-      // A backdated sale must leave enough units for later posted sales.
-      if (trade.date.isAfter(date) && held < limit) limit = held;
-
-      held += trade.quantity ?? 0;
-      if (held <= 0.0000001) held = 0;
-    }
-
-    return held < limit ? held : limit;
+    final replay = await _replayTrades(
+      accountId,
+      securityId,
+      saleDate: date,
+      editingId: editingId,
+    );
+    return replay.available;
   }
 
-  Future<({double quantity, double avgCost})> _replayTrades(
+  Future<
+    ({
+      double quantity,
+      double avgCost,
+      double available,
+      Map<String, double> shortfalls,
+    })
+  >
+  _replayTrades(
+    String accountId,
+    String securityId, {
+    DateTime? saleDate,
+    String? editingId,
+  }) async {
+    // The pair is explicit, including when switching tracking modes before
+    // the account row itself has been updated.
+    final replay = _tradeReplaySql(
+      'AND t.accountID = ?2 AND t.securityID = ?3 '
+      '${editingId == null ? '' : 'AND t.id <> ?5'}',
+      fullHistory: true,
+    );
+    final now = _now();
+    final cutoff = saleDate != null && saleDate.isBefore(now) ? saleDate : now;
+
+    // A legacy posted trade can be in the future. Check its funding as well,
+    // but never put its units into the current balance ahead of time.
+    final rows = await db
+        .customSelect(
+          '''
+          $replay
+          SELECT t.id, r.qty, r.avgCost, r.shortfall,
+                 t.instant <= julianday(?1) AS effective,
+                 t.instant > julianday(?4) AS later
+          FROM replay r JOIN trades t ON t.rn = r.rn
+          ORDER BY r.rn
+          ''',
+          variables: [
+            Variable.withDateTime(now),
+            Variable.withString(accountId),
+            Variable.withString(securityId),
+            Variable.withDateTime(cutoff),
+            if (editingId != null) Variable.withString(editingId),
+          ],
+        )
+        .get();
+
+    QueryRow? current;
+    var quantity = 0.0;
+    var limit = double.infinity;
+    final shortfalls = <String, double>{};
+    for (final row in rows) {
+      if (row.read<bool>('later') && quantity < limit) limit = quantity;
+      quantity = row.read<double>('qty');
+      if (row.read<bool>('effective')) current = row;
+
+      final missing = row.read<double>('shortfall');
+      if (missing > 0) shortfalls[row.read<String>('id')] = missing;
+    }
+
+    return (
+      quantity: current?.read<double>('qty') ?? 0.0,
+      avgCost: current?.read<double>('avgCost') ?? 0.0,
+      available: quantity < limit ? quantity : limit,
+      shortfalls: shortfalls,
+    );
+  }
+
+  Future<Map<String, double>> saleShortfalls(
     String accountId,
     String securityId,
-  ) async {
-    final trades = await _effectiveTrades(accountId, securityId);
-    double qty = 0;
-    double avg = 0;
+  ) async => (await _replayTrades(accountId, securityId)).shortfalls;
 
-    for (final trade in trades) {
-      final q = trade.quantity ?? 0;
-      final price = trade.pricePerUnit ?? 0;
-
-      if (q > 0) {
-        final newQty = qty + q;
-        avg = newQty <= 0 ? price : ((qty * avg) + (q * price)) / newQty;
-        qty = newQty;
-      } else if (q < 0) {
-        qty += q;
-        if (qty <= 0.0000001) qty = 0;
-      }
-    }
-
-    return (quantity: qty, avgCost: avg);
-  }
-
-  /// Rebuilds a position's quantity and weighted-average cost by replaying every
-  /// security trade (type N) for the (account, security) pair, in date order.
-  ///
-  /// Call this after editing or deleting a trade so the holding stays consistent.
-  /// Deletes the holding if the net quantity ends at (or below) zero.
+  /// A restored ledger may already contain an uncovered sale. Permit repairs
+  /// that leave each existing shortfall unchanged or smaller.
   Future<void> recomputeHolding({
     required String accountId,
     required String securityId,
+    Map<String, double>? previousShortfalls,
   }) async {
-    final (quantity: qty, avgCost: avg) = await _replayTrades(
-      accountId,
-      securityId,
-    );
-
-    final existing = await _selectHolding(
-      accountId,
-      securityId,
-    ).getSingleOrNull();
-
-    if (qty <= 0.0000001) {
-      if (existing != null) {
-        await (db.delete(
-          db.holdings,
-        )..where((h) => h.id.equals(existing.id))).go();
+    final replay = await _replayTrades(accountId, securityId);
+    if (previousShortfalls != null) {
+      for (final entry in replay.shortfalls.entries) {
+        final previous = previousShortfalls[entry.key] ?? 0;
+        if (entry.value - previous > previous * _relativeTolerance) {
+          throw const InsufficientUnitsException();
+        }
       }
-      return;
     }
 
-    if (existing == null) {
-      await db
-          .into(db.holdings)
-          .insert(
-            HoldingInDB(
-              id: generateUUID(),
-              accountID: accountId,
-              securityID: securityId,
-              quantity: qty,
-              avgCostPrice: avg,
-            ),
-          );
-    } else {
-      await (db.update(
-        db.holdings,
-      )..where((h) => h.id.equals(existing.id))).write(
-        HoldingsCompanion(quantity: Value(qty), avgCostPrice: Value(avg)),
-      );
-    }
+    await setHolding(
+      accountId: accountId,
+      securityId: securityId,
+      quantity: replay.quantity,
+      avgCostPrice: replay.avgCost,
+    );
   }
 
   /// Per-holding valuation **as of [date]** (defaults to now), for date-aware
@@ -1261,7 +1267,7 @@ class HoldingService {
     for (final p in positions) {
       final replayed = await _replayTrades(accountId, p.securityID);
 
-      if (replayed.quantity <= 0.0000001) {
+      if (replayed.quantity <= 0) {
         await _recordTrade(
           accountId: accountId,
           securityId: p.securityID,

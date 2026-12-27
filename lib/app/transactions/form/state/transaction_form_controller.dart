@@ -183,6 +183,9 @@ class TransactionFormController extends ChangeNotifier {
   /// Excludes the trade being edited. Null while its sale limit is loading.
   double? get securityTradeAvailableUnits => _saleLimit;
 
+  bool canSell(double quantity) =>
+      HoldingService.canSell(quantity, _saleLimit ?? 0);
+
   double get securityTradeQuantity =>
       double.tryParse(quantityController.text.trim().replaceAll(',', '.')) ?? 0;
   double get securityTradePricePerUnit =>
@@ -275,7 +278,7 @@ class TransactionFormController extends ChangeNotifier {
     if (_disposed || _security?.id != security.id || !_securityTradeIsSell) {
       return;
     }
-    if (holding != null && holding.quantity > 1e-7) return;
+    if (holding != null && holding.quantity > 0) return;
 
     _security = null;
     _saleLimit = null;
@@ -1211,8 +1214,7 @@ class TransactionFormController extends ChangeNotifier {
     if (!securityTradeIsBuy) await _loadSaleLimit();
     if (_disposed) return;
 
-    final available = securityTradeAvailableUnits;
-    if (!securityTradeIsBuy && (available == null || qty > available + 1e-7)) {
+    if (!securityTradeIsBuy && !canSell(qty)) {
       MonekinSnackbar.warning(
         SnackbarParams(t.assets.holdings.not_enough_units),
       );

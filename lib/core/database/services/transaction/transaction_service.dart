@@ -50,6 +50,7 @@ class InvalidTransactionCategoryException implements Exception {
 }
 
 typedef _TradePosition = ({String accountId, String securityId});
+typedef _PositionShortfalls = Map<_TradePosition, Map<String, double>>;
 
 class TransactionService {
   final AppDB db;
@@ -73,19 +74,25 @@ class TransactionService {
     db.transactions,
   )..where((row) => row.id.equals(id))).getSingleOrNull();
 
-  void _collectPosition(Set<_TradePosition> positions, TransactionInDB? row) {
-    if (row == null || row.type != TransactionType.investment) return;
+  /// Capture the pre-edit state once, before the first write to each pair.
+  Future<void> _rememberPosition(
+    _PositionShortfalls positions,
+    TransactionInDB? row,
+  ) async {
+    if (row == null || !row.type.isInvestment) return;
     final securityId = row.securityID;
-    if (securityId != null) {
-      positions.add((accountId: row.accountID, securityId: securityId));
-    }
+    if (securityId == null) return;
+
+    final key = (accountId: row.accountID, securityId: securityId);
+    if (positions.containsKey(key)) return;
+    positions[key] = await _holdings.saleShortfalls(row.accountID, securityId);
   }
 
-  Future<void> _refreshPositions(Set<_TradePosition> positions) async {
+  Future<void> _refreshPositions(_PositionShortfalls positions) async {
     if (positions.isEmpty) return;
 
     // Holdings-mode accounts mirror their latest snapshot.
-    final accountIds = positions.map((p) => p.accountId).toSet();
+    final accountIds = positions.keys.map((p) => p.accountId).toSet();
     final accounts =
         await (db.select(db.accounts)..where(
               (account) =>
@@ -97,11 +104,13 @@ class TransactionService {
             .get();
     final ledgerAccounts = accounts.map((a) => a.id).toSet();
 
-    for (final position in positions) {
+    for (final entry in positions.entries) {
+      final position = entry.key;
       if (!ledgerAccounts.contains(position.accountId)) continue;
       await _holdings.recomputeHolding(
         accountId: position.accountId,
         securityId: position.securityId,
+        previousShortfalls: entry.value,
       );
     }
   }
@@ -114,7 +123,7 @@ class TransactionService {
 
   Future<void> updateTransactions(Iterable<TransactionInDB> transactions) {
     return db.transaction(() async {
-      final positions = <_TradePosition>{};
+      final positions = _PositionShortfalls();
       for (final row in transactions) {
         if (row.categoryID != null && !row.type.isIncomeOrExpense) {
           throw const InvalidTransactionCategoryException();
@@ -167,7 +176,7 @@ class TransactionService {
     TransactionInDB transaction, {
     required bool isEdit,
     PurchaseReceipt? purchaseReceipt,
-    Set<_TradePosition>? batchPositions,
+    _PositionShortfalls? batchPositions,
     TransactionInDB? previous,
   }) async {
     if (isEdit) {
@@ -181,18 +190,6 @@ class TransactionService {
         transaction.status != TransactionStatus.pending &&
         transaction.status != TransactionStatus.voided) {
       HoldingService.validateTradeDate(transaction.date);
-      final quantity = transaction.quantity ?? 0;
-      if (quantity < 0) {
-        final available = await _holdings.availableUnitsForSale(
-          accountId: transaction.accountID,
-          securityId: transaction.securityID!,
-          date: transaction.date,
-          editingId: previous?.id,
-        );
-        if (-quantity > available + 0.0000001) {
-          throw const InsufficientUnitsException();
-        }
-      }
     }
 
     if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
@@ -220,6 +217,10 @@ class TransactionService {
       throw const LinkedRecurrenceException();
     }
 
+    final positions = batchPositions ?? _PositionShortfalls();
+    await _rememberPosition(positions, previous);
+    await _rememberPosition(positions, transaction);
+
     final int result;
     if (isEdit) {
       final updated = await db.update(db.transactions).replace(transaction);
@@ -228,9 +229,6 @@ class TransactionService {
       result = await db.into(db.transactions).insert(transaction);
     }
 
-    final positions = batchPositions ?? <_TradePosition>{};
-    _collectPosition(positions, previous);
-    _collectPosition(positions, transaction);
     if (batchPositions == null) await _refreshPositions(positions);
 
     db.markTablesUpdated([db.accounts]);
@@ -316,27 +314,38 @@ class TransactionService {
     );
   }
 
-  Future<int> deleteTransaction(String transactionId) {
+  Future<int> deleteTransaction(String transactionId) =>
+      deleteTransactions([transactionId]);
+
+  Future<int> deleteTransactions(Iterable<String> transactionIds) {
     return db.transaction(() async {
-      final tx = await _storedTransaction(transactionId);
-      await db.customUpdate(
-        'DELETE FROM ferux_transaction_links WHERE child_id = ? OR parent_id = ?',
-        variables: [
-          Variable.withString(transactionId),
-          Variable.withString(transactionId),
-        ],
-      );
-      await db.customUpdate(
-        'DELETE FROM ferux_transactions WHERE transaction_id = ?',
-        variables: [Variable.withString(transactionId)],
-      );
+      final positions = _PositionShortfalls();
+      final ids = transactionIds.toSet();
+      var deleted = 0;
+      for (final transactionId in ids) {
+        final tx = await _storedTransaction(transactionId);
+        if (tx == null && ids.length > 1) {
+          throw const MissingTransactionException();
+        }
 
-      final deleted = await (db.delete(
-        db.transactions,
-      )..where((tbl) => tbl.id.equals(transactionId))).go();
+        await _rememberPosition(positions, tx);
+        await db.customUpdate(
+          'DELETE FROM ferux_transaction_links WHERE child_id = ? OR parent_id = ?',
+          variables: [
+            Variable.withString(transactionId),
+            Variable.withString(transactionId),
+          ],
+        );
+        await db.customUpdate(
+          'DELETE FROM ferux_transactions WHERE transaction_id = ?',
+          variables: [Variable.withString(transactionId)],
+        );
 
-      final positions = <_TradePosition>{};
-      _collectPosition(positions, tx);
+        deleted += await (db.delete(
+          db.transactions,
+        )..where((tbl) => tbl.id.equals(transactionId))).go();
+      }
+
       await _refreshPositions(positions);
       db.markTablesUpdated([db.accounts]);
       return deleted;

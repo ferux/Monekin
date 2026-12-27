@@ -164,6 +164,197 @@ void main() {
       await insertSecurity(securityId, currentPrice: 10);
     });
 
+    TransactionInDB trade(
+      String id,
+      double units,
+      int day, {
+      String security = securityId,
+    }) => TransactionInDB(
+      id: id,
+      type: TransactionType.investment,
+      accountID: accountId,
+      securityID: security,
+      quantity: units,
+      pricePerUnit: 10,
+      value: -units * 10,
+      date: DateTime(2026, 1, day),
+      isHidden: false,
+    );
+
+    Future<void> checkUnits(double expected) async {
+      final live = await service.getHolding(accountId, securityId).first;
+      final cached = await (db.select(
+        db.holdings,
+      )..where((h) => h.securityID.equals(securityId))).getSingleOrNull();
+      final market = await service
+          .getHoldingsMarketValue(accountIds: [accountId])
+          .first;
+      expect(live?.quantity ?? 0, closeTo(expected, 1e-16));
+      expect(cached?.quantity ?? 0, closeTo(expected, 1e-16));
+      expect(market, closeTo(expected * 10, 1e-14));
+    }
+
+    for (final saleFirst in [true, false]) {
+      test(
+        'buys precede sales at equal instants regardless of IDs (sale first: $saleFirst)',
+        () async {
+          final buy = trade(saleFirst ? 'z' : 'a', 2, 1);
+          final sale = trade(saleFirst ? 'a' : 'z', -2, 2);
+          await transactions.insertTransaction(buy);
+          await transactions.insertTransaction(sale);
+          await transactions.updateTransaction(sale.copyWith(date: buy.date));
+          await checkUnits(0);
+          expect(
+            await service.availableUnitsForSale(
+              accountId: accountId,
+              securityId: securityId,
+              date: buy.date,
+            ),
+            0,
+          );
+        },
+      );
+
+      test(
+        'bulk restore validates the final history (sale selected first: $saleFirst)',
+        () async {
+          final buy = trade('buy', 2, 1);
+          final sale = trade('sale', -2, 2);
+          await transactions.insertTransaction(buy);
+          await transactions.insertTransaction(sale);
+          final selection = saleFirst ? [sale, buy] : [buy, sale];
+          for (final status in [
+            TransactionStatus.voided,
+            TransactionStatus.reconciled,
+          ]) {
+            await transactions.updateTransactions(
+              selection.map((t) => t.copyWith(status: Value(status))),
+            );
+            final stored = await db.select(db.transactions).get();
+            expect(stored.map((t) => t.status), everyElement(status));
+            await checkUnits(0);
+          }
+          await transactions.deleteTransactions(selection.map((t) => t.id));
+          expect(await db.select(db.transactions).get(), isEmpty);
+        },
+      );
+    }
+
+    test('an earlier purchase cannot be reduced, moved, cancelled or removed past a covered sale', () async {
+      final buy = trade('buy', 2, 1);
+      final sale = trade('sale', -2, 2);
+      final later = trade('later', 3, 3);
+      for (final row in [buy, sale, later]) {
+        await transactions.insertTransaction(row);
+      }
+
+      for (final edit in [
+        () => transactions.updateTransaction(trade('buy', 1, 1)),
+        () => transactions.updateTransaction(trade('buy', 2, 4)),
+        () => transactions.updateStatus(buy.id, TransactionStatus.voided),
+        () => transactions.updateStatus(buy.id, TransactionStatus.pending),
+        () => transactions.deleteTransaction(buy.id),
+      ]) {
+        await expectLater(edit(), throwsA(isA<InsufficientUnitsException>()));
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([buy, sale, later]),
+        );
+        await checkUnits(3);
+      }
+    });
+
+    test(
+      'one invalid position rolls back all rows and holding updates in a batch',
+      () async {
+        await insertSecurity('other', currentPrice: 10);
+        final first = trade('first', 1, 1, security: 'other');
+        final buy = trade('buy', 2, 1);
+        final sale = trade('sale', -2, 2);
+        for (final row in [first, buy, sale]) {
+          await transactions.insertTransaction(row);
+        }
+        await expectLater(
+          transactions.updateTransactions([
+            trade('first', 3, 1, security: 'other'),
+            trade('buy', 1, 1),
+          ]),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([first, buy, sale]),
+        );
+        expect((await db.select(db.holdings).getSingle()).quantity, 1);
+      },
+    );
+
+    test('a restored shortfall can be repaired in stages without allowing new deficits', () async {
+      final old = trade('old', -3, 3);
+      await db.into(db.transactions).insert(old);
+      await transactions.insertTransaction(trade('repair', 1, 1));
+      await expectLater(
+        transactions.updateTransaction(trade('old', -4, 3)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await expectLater(
+        transactions.insertTransaction(trade('extra', -1, 4)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await transactions.insertTransaction(trade('rest', 2, 2));
+      await checkUnits(0);
+      expect((await db.select(db.transactions).get()), contains(old));
+    });
+
+    test('a restored posted sale stays funded without entering the current holding early', () async {
+      final buy = trade('buy', 2, 1);
+      await transactions.insertTransaction(buy);
+      final later = trade('future', -2, 2).copyWith(
+        date: DateTime.now().add(const Duration(days: 1)),
+        status: const Value(TransactionStatus.reconciled),
+      );
+      await db.into(db.transactions).insert(later);
+      await expectLater(
+        transactions.updateStatus(buy.id, TransactionStatus.voided),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      expect(
+        await db.select(db.transactions).get(),
+        unorderedEquals([buy, later]),
+      );
+      await checkUnits(2);
+    });
+
+    test('positive fractions accumulate and a zero position cannot fund even a tiny sale', () async {
+      const step = 0.0000001;
+      await transactions.insertTransaction(trade('one', step, 1));
+      await checkUnits(step);
+      await transactions.insertTransaction(trade('two', step, 2));
+      await checkUnits(2 * step);
+      expect(
+        await service.availableUnitsForSale(
+          accountId: accountId,
+          securityId: securityId,
+          date: DateTime(2026, 1, 3),
+        ),
+        closeTo(2 * step, 1e-16),
+      );
+      await transactions.insertTransaction(trade('all', -2 * step, 3));
+      await checkUnits(0);
+      expect(HoldingService.canSell(1e-12, 0), isFalse);
+      await expectLater(
+        transactions.insertTransaction(trade('extra', -1e-12, 4)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await service.sell(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: step,
+        pricePerUnit: 10,
+      );
+      expect(await db.select(db.transactions).get(), hasLength(3));
+    });
+
     test(
       'a future trade stays pending until accepted today or confirmed when due',
       () async {
