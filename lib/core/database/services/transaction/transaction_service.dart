@@ -60,6 +60,15 @@ class TransactionService {
   Future<int> updateTransaction(TransactionInDB transaction) =>
       db.transaction(() => _writeTransaction(transaction, isEdit: true));
 
+  Future<void> updateTransactions(Iterable<TransactionInDB> transactions) {
+    return db.transaction(() async {
+      for (final row in transactions) {
+        final updated = await _writeTransaction(row, isEdit: true);
+        if (updated == 0) throw StateError('Transaction could not be updated');
+      }
+    });
+  }
+
   Future<int> updateStatus(String id, TransactionStatus? status) {
     return db.transaction(() async {
       final current = await (db.select(

@@ -7,6 +7,7 @@ import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/services/csv_import/csv_import_templates.dart';
 import 'package:monekin/core/services/csv_import/csv_transaction_parser.dart';
 
 const _usd = CurrencyInDB(
@@ -142,13 +143,12 @@ void main() {
     const ref = (name: 'Reserve', groupName: null);
     final preview = await service.getPreview(rows, defaults);
     expect(preview.requiresAccountMapping, isTrue);
-    expect(preview.savingsConflicts, contains(ref));
-    expect(preview.accountChoices[ref]!.single.id, 'Wallet');
+    expect(preview.paymentChoices[ref]!.single.id, 'Wallet');
     await expectLater(
       service.importTransactions(
         rows,
         defaults,
-        accountMappings: const {ref: 'Reserve'},
+        paymentMappings: const {ref: 'Reserve'},
       ),
       throwsA(isA<CsvAccountMappingRequired>()),
     );
@@ -158,7 +158,7 @@ void main() {
       await service.importTransactions(
         rows,
         defaults,
-        accountMappings: const {ref: 'Wallet'},
+        paymentMappings: const {ref: 'Wallet'},
       ),
       2,
     );
@@ -166,6 +166,140 @@ void main() {
     expect(saved.singleWhere((t) => t.type.isTransfer).accountID, 'Reserve');
     expect(saved.singleWhere((t) => !t.type.isTransfer).accountID, 'Wallet');
   });
+
+  Future<AccountInDB> addAccount(
+    String name, {
+    bool savings = false,
+    String currency = 'USD',
+    String? group,
+    DateTime? opening,
+  }) async {
+    final account = AccountInDB(
+      id: name,
+      name: name,
+      groupName: group,
+      date: opening ?? DateTime(2024),
+      iniValue: 0,
+      displayOrder: 0,
+      type: AccountType.money,
+      isSaving: savings,
+      trackingMode: AccountTrackingMode.transactions,
+      iconId: 'wallet',
+      currencyId: currency,
+    );
+    await db.into(db.accounts).insert(account);
+    return account;
+  }
+
+  for (final secondSavings in [false, true]) {
+    test(
+      'ambiguous name and spending account are independent (second savings: $secondSavings)',
+      () async {
+        await db.into(db.currencies).insert(_usd);
+        await addAccount('A.Main', group: 'A', savings: true);
+        await addAccount('B.Main', group: 'B', savings: secondSavings);
+        await addAccount('Wallet');
+
+        const reference = (name: 'Main', groupName: null);
+        const names = {reference: 'A.Main'};
+        final payments = {reference: secondSavings ? 'Wallet' : 'B.Main'};
+        final rows = [
+          expense(1, account: 'Main'),
+          ParsedCsvTransaction(
+            type: TransactionType.transfer,
+            date: DateTime(2025),
+            amount: 20,
+            accountName: 'Main',
+            receivingAccountName: 'Wallet',
+          ),
+        ];
+        final preview = await service.getPreview(
+          rows,
+          defaults,
+          accountMappings: names,
+        );
+        expect(
+          preview.accountChoices[reference]!.map((a) => a.id),
+          unorderedEquals(['A.Main', 'B.Main']),
+        );
+        expect(
+          preview.paymentChoices[reference]!.map((a) => a.id),
+          contains(payments[reference]),
+        );
+        expect(preview.sample.single.accountID, 'A.Main');
+
+        await service.importTransactions(
+          rows,
+          defaults,
+          accountMappings: names,
+          paymentMappings: payments,
+        );
+        final saved = await db.select(db.transactions).get();
+        expect(saved.singleWhere((t) => t.type.isTransfer).accountID, 'A.Main');
+        expect(
+          saved.singleWhere((t) => t.type == TransactionType.expense).accountID,
+          payments[reference],
+        );
+      },
+    );
+  }
+
+  test(
+    'CSV currency and earliest payment date constrain preview and commit',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      await db.into(db.currencies).insert(_eur);
+      await addAccount('Reserve', savings: true);
+      await addAccount('Euros', currency: 'EUR');
+      await addAccount('Later', opening: DateTime(2025, 1, 2));
+      final eligible = await addAccount('Eligible', opening: DateTime(2025));
+
+      final mapping = CsvImportTemplates.generic.mappingFor([
+        'Date',
+        'Account',
+        'Amount',
+        'Currency',
+      ]);
+      expect(mapping.accountCurrencyColumn, 3);
+      final rows = CsvTransactionParser(mapping).parse([
+        ['2025-01-03', 'Reserve', '-10', 'USD'],
+        ['2025-01-01', 'Reserve', '-100', 'USD'],
+      ]).transactions;
+      expect(rows, hasLength(2));
+      const ref = (name: 'Reserve', groupName: null);
+      final preview = await service.getPreview(rows, defaults);
+      expect(preview.paymentChoices[ref]!.single.id, eligible.id);
+
+      for (final rejected in ['Euros', 'Later']) {
+        await expectLater(
+          service.importTransactions(
+            rows,
+            defaults,
+            paymentMappings: {ref: rejected},
+          ),
+          throwsA(isA<CsvAccountMappingRequired>()),
+        );
+      }
+      final selection = {ref: eligible.id};
+      final accepted = await service.getPreview(
+        rows,
+        defaults,
+        paymentMappings: selection,
+      );
+      expect(
+        accepted.sample.map((row) => row.account.currencyId),
+        everyElement('USD'),
+      );
+      await db
+          .update(db.accounts)
+          .replace(eligible.copyWith(currencyId: 'EUR'));
+      await expectLater(
+        service.importTransactions(rows, defaults, paymentMappings: selection),
+        throwsA(isA<CsvAccountMappingRequired>()),
+      );
+      expect(await db.select(db.transactions).get(), isEmpty);
+    },
+  );
 
   test(
     'a default account changed to savings after preview must be remapped',

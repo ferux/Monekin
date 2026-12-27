@@ -46,11 +46,8 @@ class BulkEditTransactionModal extends StatelessWidget {
                   ).then((date) {
                     if (date == null) return;
                     performUpdates(
-                      context,
-                      futures: transactionsToEdit.map(
-                        (e) => TransactionService.instance.updateTransaction(
-                          e.copyWith(date: date),
-                        ),
+                      TransactionService.instance.updateTransactions(
+                        transactionsToEdit.map((e) => e.copyWith(date: date)),
                       ),
                     );
                   }),
@@ -69,10 +66,9 @@ class BulkEditTransactionModal extends StatelessWidget {
                 ).then((modalRes) {
                   if (modalRes == null) return;
                   performUpdates(
-                    context,
-                    futures: transactionsToEdit.map(
-                      (e) => TransactionService.instance.updateTransaction(
-                        e.copyWith(categoryID: Value(modalRes.id)),
+                    TransactionService.instance.updateTransactions(
+                      transactionsToEdit.map(
+                        (e) => e.copyWith(categoryID: Value(modalRes.id)),
                       ),
                     ),
                   );
@@ -89,10 +85,9 @@ class BulkEditTransactionModal extends StatelessWidget {
                 ) {
                   if (modalRes == null) return;
                   performUpdates(
-                    context,
-                    futures: transactionsToEdit.map(
-                      (e) => TransactionService.instance.updateTransaction(
-                        e.copyWith(status: Value(modalRes.result)),
+                    TransactionService.instance.updateTransactions(
+                      transactionsToEdit.map(
+                        (e) => e.copyWith(status: Value(modalRes.result)),
                       ),
                     ),
                   );
@@ -145,23 +140,17 @@ class BulkEditTransactionModal extends StatelessWidget {
                     ...modalRes.explicitlyRemovedTags.whereType<Tag>(),
                   ];
 
-                  performUpdates(
-                    context,
-                    futures: transactionsToEdit.map((e) {
-                      final finalTagIds = {
-                        ...e.tags.map((t) => t.id),
-                        ...tagsToAdd.map((t) => t.id),
-                      }..removeAll(tagsToRemove.map((t) => t.id));
+                  final removedIds = tagsToRemove.map((tag) => tag.id).toSet();
+                  final updatedTags = {
+                    for (final row in transactionsToEdit)
+                      row.id: {
+                        ...row.tags.map((tag) => tag.id),
+                        ...tagsToAdd.map((tag) => tag.id),
+                      }.difference(removedIds).toList(),
+                  };
 
-                      return TagService.instance
-                          .unlinkTagsFromTransaction(transactionId: e.id)
-                          .then(
-                            (_) => TagService.instance.linkTagsToTransaction(
-                              transactionId: e.id,
-                              tagIds: finalTagIds.toList(),
-                            ),
-                          );
-                    }),
+                  performUpdates(
+                    TagService.instance.replaceTransactionTags(updatedTags),
                   );
                 });
               },
@@ -189,13 +178,10 @@ class BulkEditTransactionModal extends StatelessWidget {
     );
   }
 
-  void performUpdates(
-    BuildContext context, {
-    required Iterable<Future> futures,
-  }) {
+  void performUpdates(Future<void> update) {
     RouteUtils.popRoute();
 
-    Future.wait(futures)
+    update
         .then((_) {
           MonekinSnackbar.success(
             transactionsToEdit.length <= 1

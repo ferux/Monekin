@@ -220,7 +220,7 @@ class CsvImportTemplates {
         expenseColumn: expense,
         accountColumn: h.find(['account', 'wallet']),
         accountGroupColumn: monekinExport ? h.find(['account group']) : null,
-        accountCurrencyColumn: monekinExport ? h.find(['currency']) : null,
+        accountCurrencyColumn: h.find(['currency']),
         transactionIdColumn: monekinExport ? h.find(['id']) : null,
         destinationAccountColumn: h.find([
           'to account',

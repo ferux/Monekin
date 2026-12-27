@@ -126,6 +126,20 @@ class TagService {
     });
   }
 
+  Future<void> replaceTransactionTags(
+    Map<String, List<String>> tagsByTransaction,
+  ) {
+    return db.transaction(() async {
+      for (final entry in tagsByTransaction.entries) {
+        await unlinkTagsFromTransaction(transactionId: entry.key);
+        await linkTagsToTransaction(
+          transactionId: entry.key,
+          tagIds: entry.value,
+        );
+      }
+    });
+  }
+
   Future<void> linkTagsToTransaction({
     required String transactionId,
     required List<String> tagIds,

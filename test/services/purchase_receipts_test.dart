@@ -284,6 +284,44 @@ void main() {
   );
 
   test(
+    'a rejected bulk approval keeps every selected payment pending',
+    () async {
+      final wallet = (await db.select(db.accounts).get()).single;
+      await db
+          .into(db.accounts)
+          .insert(wallet.copyWith(id: 'other', name: 'Other'));
+      final rows = [
+        for (final id in ['other', wallet.id])
+          expense(charge: 7).copyWith(
+            id: id,
+            accountID: id,
+            status: const Value(TransactionStatus.pending),
+          ),
+      ];
+      for (final row in rows) {
+        await service.insertTransaction(row);
+      }
+      await db.update(db.accounts).replace(wallet.copyWith(isSaving: true));
+
+      await expectLater(
+        service.updateTransactions(
+          rows.map(
+            (row) =>
+                row.copyWith(status: const Value(TransactionStatus.reconciled)),
+          ),
+        ),
+        throwsA(isA<SavingsAccountException>()),
+      );
+
+      final saved = await db.select(db.transactions).get();
+      expect(saved.map((row) => row.status), [
+        TransactionStatus.pending,
+        TransactionStatus.pending,
+      ]);
+    },
+  );
+
+  test(
     'accepting or swiping a pending expense rechecks the savings flag',
     () async {
       final wallet = (await db.select(db.accounts).get()).single;

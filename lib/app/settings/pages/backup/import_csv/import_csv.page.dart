@@ -90,6 +90,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
   CsvParseResult? parseResult;
   Future<CsvImportPreview>? _preview;
   final _accountMappings = <CsvAccountReference, String>{};
+  final _paymentMappings = <CsvAccountReference, String>{};
 
   CsvImportDefaults get _defaults => CsvImportDefaults(
     category: defaultCategory!,
@@ -244,6 +245,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       if (stage == _ImportStage.columns) {
         parseResult = CsvTransactionParser(mapping).parse(rows);
         _accountMappings.clear();
+        _paymentMappings.clear();
         _refreshPreview();
       }
 
@@ -256,12 +258,21 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       parseResult!.transactions,
       _defaults,
       accountMappings: Map.of(_accountMappings),
+      paymentMappings: Map.of(_paymentMappings),
     );
   }
 
   void _mapAccount(CsvAccountReference reference, String accountId) {
     setState(() {
       _accountMappings[reference] = accountId;
+      _paymentMappings.remove(reference);
+      _refreshPreview();
+    });
+  }
+
+  void _mapPayments(CsvAccountReference reference, String accountId) {
+    setState(() {
+      _paymentMappings[reference] = accountId;
       _refreshPreview();
     });
   }
@@ -275,6 +286,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
         parseResult!.transactions,
         _defaults,
         accountMappings: Map.of(_accountMappings),
+        paymentMappings: Map.of(_paymentMappings),
       );
 
       loadingOverlay.hide();
@@ -424,7 +436,9 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
                     result: parseResult!,
                     preview: _preview!,
                     accountMappings: Map.of(_accountMappings),
+                    paymentMappings: Map.of(_paymentMappings),
                     onMapAccount: _mapAccount,
+                    onMapPayments: _mapPayments,
                   ),
                 },
               ),
