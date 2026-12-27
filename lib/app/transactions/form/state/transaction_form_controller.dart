@@ -1431,30 +1431,24 @@ class TransactionFormController extends ChangeNotifier {
 
   static bool nearlyEqualMoney(double a, double b) => (a - b).abs() < 0.005;
 
-  /// Plain positive amount string for [valueInDestinyController].
-  String formatMoneyAmountPlain(double v) {
-    final rounded = double.parse(v.abs().toStringAsFixed(2));
-    final isInt = rounded == rounded.roundToDouble();
-    return isInt ? rounded.toInt().toString() : rounded.toString();
-  }
-
   void applyTransferSourceAmount(double amount) {
     transactionValue = amount.abs();
     syncAmountFieldFromTransactionValue();
     _safeNotify();
   }
 
-  /// Sets an explicit destination amount, or clears the override when it
-  /// matches [defaultDestinationAmount] (same currency or converted default).
+  /// In custom mode, confirming the suggested credit also pins it.
   void applyTransferDestinationAmount(
     double amount, {
     required double defaultDestinationAmount,
   }) {
     final a = amount.abs();
-    if (nearlyEqualMoney(a, defaultDestinationAmount)) {
+    if (!customTransferAmounts &&
+        nearlyEqualMoney(a, defaultDestinationAmount)) {
       valueInDestinyController.clear();
     } else {
-      valueInDestinyController.text = formatMoneyAmountPlain(a);
+      final decimals = effectiveTransferToAccount?.currency.decimalPlaces ?? 2;
+      valueInDestinyController.text = a.toStringAsFixed(decimals);
     }
     _safeNotify();
   }

@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/settings/widgets/purchase_rate_selector.dart';
@@ -16,41 +13,94 @@ import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
-import 'package:package_info_plus/package_info_plus.dart';
+import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:provider/provider.dart';
 
+import '../../support/isolated_app_db.dart';
 import 'transaction_groups_test.dart' show expense, showBody, tile;
 
 void main() {
-  final binding = TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
+  useIsolatedAppDatabase();
 
-  setUpAll(() async {
-    PackageInfo.setMockInitialValues(
-      appName: 'Monekin',
-      packageName: 'com.ferux.monekin',
-      version: '11.0.0',
-      buildNumber: '1',
-      buildSignature: '',
+  test('a manual credit uses the receiving currency precision', () {
+    final wallet = expense('Wallet', 1).account;
+    final bitcoin = Currency(
+      name: 'Bitcoin',
+      symbol: '₿',
+      code: 'BTC',
+      decimalPlaces: 6,
     );
-    directory = await Directory.systemTemp.createTemp('purchase-rate-');
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
-      call,
-    ) async {
-      if (call.method == 'getApplicationDocumentsDirectory') {
-        return directory.path;
-      }
-      throw MissingPluginException();
-    });
-    await UserSettingService.instance.initializeGlobalStateMap();
+    final form = TransactionFormController()
+      ..transactionType = TransactionType.transfer
+      ..fromAccount = wallet
+      ..transferAccount = Account.fromDB(
+        wallet.copyWith(id: 'btc', currencyId: 'BTC'),
+        bitcoin,
+      )
+      ..setCustomTransferAmounts(true)
+      ..applyTransferDestinationAmount(
+        0.001234,
+        defaultDestinationAmount: 0.001234,
+      )
+      ..applyTransferSourceAmount(20);
+    addTearDown(form.dispose);
+    expect(form.valueInDestinyToNumber, 0.001234);
   });
 
-  tearDownAll(() async {
-    await AppDB.instance.close();
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
-    await directory.delete(recursive: true);
-  });
+  testWidgets(
+    'a confirmed custom credit stays fixed and both amounts are private',
+    (tester) async {
+      final privacy = PrivateModeService.instance;
+      privacy.setPrivateMode(true);
+      addTearDown(() => privacy.setPrivateMode(false));
+      final wallet = expense('Wallet', 1).account;
+      final yen = Currency(
+        code: 'JPY',
+        name: 'Yen',
+        symbol: '¥',
+        decimalPlaces: 0,
+      );
+      final form = TransactionFormController()
+        ..transactionType = TransactionType.transfer
+        ..fromAccount = wallet
+        ..transferAccount = Account.fromDB(
+          wallet.copyWith(id: 'yen', currencyId: 'JPY'),
+          yen,
+        )
+        ..setCustomTransferAmounts(true)
+        ..applyTransferSourceAmount(1)
+        ..applyTransferDestinationAmount(150, defaultDestinationAmount: 150)
+        ..applyTransferSourceAmount(2);
+      addTearDown(form.dispose);
+      expect(form.valueInDestinyToNumber, 150);
+
+      await showBody(
+        tester,
+        ChangeNotifierProvider.value(
+          value: form,
+          child: const TransactionFormDualLegAmountSection(),
+        ),
+      );
+      for (final amount in [2.0, 150.0]) {
+        final field = find.byWidgetPredicate(
+          (w) => w is CurrencyDisplayer && w.amountToConvert == amount,
+        );
+        expect(
+          find.descendant(of: field, matching: find.byType(ImageFiltered)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: field, matching: find.byType(ExcludeSemantics)),
+          findsWidgets,
+        );
+      }
+      expect(find.text('1 USD = 75.00 JPY'), findsOneWidget);
+      form.setCustomTransferAmounts(false);
+      expect(form.valueInDestinyToNumber, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets(
     'the transfer editor follows actual amounts and account reversal',

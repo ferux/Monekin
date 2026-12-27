@@ -166,11 +166,13 @@ class _DualLegBody extends StatelessWidget {
                     exchange: applied,
                   ),
                 if (showDifference)
-                  _InfoChip(
-                    label:
-                        '${diff.isNegative ? '-' : '+'}'
-                        '${_formatMoney(diff.abs(), effectiveTo.currency)} '
-                        '${t.transfer.form.difference}',
+                  BlurBasedOnPrivateMode(
+                    child: _InfoChip(
+                      label:
+                          '${diff.isNegative ? '-' : '+'}'
+                          '${_formatMoney(diff.abs(), effectiveTo.currency)} '
+                          '${t.transfer.form.difference}',
+                    ),
                   ),
               ],
             ),
@@ -360,7 +362,6 @@ class _BalancePreview extends StatelessWidget {
             amountToConvert: balance,
             currency: account.currency,
             integerStyle: style ?? const TextStyle(),
-            followPrivateMode: false,
           ),
         );
       },
@@ -419,7 +420,6 @@ class _AmountPill extends StatelessWidget {
                         fontSize: 15,
                         fontWeight: FontWeight.w400,
                       ),
-                      followPrivateMode: false,
                     ),
                   ],
                 ),
