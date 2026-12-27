@@ -77,6 +77,28 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('saving checks the rounded credit even without the keypad', (
+    tester,
+  ) async {
+    final recipient = account('Bottom');
+    final yen = currency.copyWith(code: 'JPY', decimalPlaces: 0);
+    controller
+      ..fromAccount = account('Top')
+      ..transferAccount = Account.fromDB(
+        recipient.copyWith(currencyId: yen.code),
+        yen,
+      )
+      ..applyTransferSourceAmount(1);
+    controller.valueInDestinyController.text = '0.4';
+    await pumpForm(tester, const SizedBox.shrink());
+
+    await controller.submitForm(formKey.currentContext!);
+    await tester.pumpAndSettle();
+    expect(find.text(t.transaction.form.validators.zero), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('the transfer cards expose separate popover anchors', (
     tester,
   ) async {
@@ -199,6 +221,11 @@ void main() {
 
       controller.openDualLegTopAmountSelector(formKey.currentContext!);
       await expectAnchor(controller.dualLegTopCardKey);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(AmountSelector), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(find.byType(AmountSelector), findsNothing);

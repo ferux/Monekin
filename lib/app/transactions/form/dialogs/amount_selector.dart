@@ -37,6 +37,8 @@ class AmountSelector extends StatefulWidget {
 class _AmountSelectorState extends State<AmountSelector> {
   late String amountString;
 
+  int get _precision => widget.currency?.decimalPlaces ?? 2;
+
   double get valueToNumber {
     if (amountString.trim() == '') {
       return 0;
@@ -44,7 +46,12 @@ class _AmountSelectorState extends State<AmountSelector> {
       return -0;
     }
 
-    return evaluateExpression(amountString).roundWithDecimals(2);
+    return evaluateExpression(amountString).roundWithDecimals(_precision);
+  }
+
+  bool get _canSubmit {
+    final amount = valueToNumber;
+    return amount.isFinite && amount != 0;
   }
 
   final FocusNode _focusNode = FocusNode();
@@ -143,7 +150,7 @@ class _AmountSelectorState extends State<AmountSelector> {
       return amount.isNegative ? '-' : '';
     }
 
-    String stringAmount = amount.toStringAsFixed(2);
+    final stringAmount = amount.toStringAsFixed(_precision);
     if (!stringAmount.contains('.')) {
       return stringAmount;
     }
@@ -200,21 +207,11 @@ class _AmountSelectorState extends State<AmountSelector> {
       });
     }
 
-    if (newInputIsOperator && !calculatorMode) {
-      return;
-    } else if (valueToNumber != 0 &&
-        double.tryParse(newText) != null &&
-        _currentNumberHasDecimal() &&
-        !CalculatorOperator.exprHasOperator(amountString)) {
-      final decimalPlaces = splitExprByNumbersAndOperator(
-        amountString,
-      ).last.split('.').elementAtOrNull(1);
+    if (!calculatorMode) {
+      if (newInputIsOperator) return;
 
-      if (decimalPlaces != null && decimalPlaces.length >= 2) {
-        return;
-      }
-
-      // Pass
+      final point = amountString.indexOf('.');
+      if (point >= 0 && amountString.length - point - 1 >= _precision) return;
     }
 
     if (amountString.isEmpty ||
@@ -251,6 +248,8 @@ class _AmountSelectorState extends State<AmountSelector> {
   }
 
   void submitAmount() {
+    if (!_canSubmit) return;
+
     HapticFeedback.lightImpact();
 
     if (widget.onSubmit != null) {
@@ -311,7 +310,9 @@ class _AmountSelectorState extends State<AmountSelector> {
                   expand: CalculatorOperator.exprHasOperator(amountString),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
-                    children: [Text(amountString)],
+                    children: [
+                      BlurBasedOnPrivateMode(child: Text(amountString)),
+                    ],
                   ),
                 ),
                 // -----
@@ -341,7 +342,6 @@ class _AmountSelectorState extends State<AmountSelector> {
                                 return CurrencyDisplayer(
                                   amountToConvert: valueToNumber,
                                   currency: widget.currency,
-                                  followPrivateMode: false,
                                   decimalsStyle: TextStyle(
                                     fontWeight: FontWeight.w300,
                                     fontSize: 22,
@@ -504,10 +504,7 @@ class _AmountSelectorState extends State<AmountSelector> {
                               : 1,
                         ),
                         CalculatorButton(
-                          disabled:
-                              valueToNumber == 0 ||
-                              valueToNumber.isInfinite ||
-                              valueToNumber.isNaN,
+                          disabled: !_canSubmit,
                           onClick: submitAmount,
                           icon: Icons.check_rounded,
                           style: CalculatorButtonStyle.submit,

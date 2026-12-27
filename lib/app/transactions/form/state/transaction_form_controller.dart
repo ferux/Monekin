@@ -955,7 +955,7 @@ class TransactionFormController extends ChangeNotifier {
       );
     }
 
-    if (transactionValue == 0) {
+    if (!transactionValue.isFinite || transactionValue == 0) {
       MonekinSnackbar.warning(
         SnackbarParams(t.transaction.form.validators.zero),
       );
@@ -1007,16 +1007,24 @@ class TransactionFormController extends ChangeNotifier {
         ? effectiveTransferFromAccount
         : fromAccount;
 
-    // Without it the balance would credit the origin amount unconverted
-    double? valueInDestiny = valueInDestinyToNumber;
-    final transferTo = effectiveTransferToAccount;
-
-    if (transactionType.isTransfer &&
-        valueInDestiny == null &&
-        transferTo != null &&
-        transferTo.currency.code != postingFrom!.currency.code) {
-      valueInDestiny = (transactionValue.abs() * await transferRate.first)
-          .roundWithDecimals(transferTo.currency.decimalPlaces);
+    double? valueInDestiny;
+    final transferTo = transactionType.isTransfer
+        ? effectiveTransferToAccount
+        : null;
+    if (transferTo != null) {
+      final credit = valueInDestinyToNumber;
+      if (credit != null || transferTo.currencyId != postingFrom!.currencyId) {
+        final amount = credit ?? signedValue * await transferRate.first;
+        valueInDestiny = amount.roundWithDecimals(
+          transferTo.currency.decimalPlaces,
+        );
+        if (!valueInDestiny.isFinite || valueInDestiny <= 0) {
+          MonekinSnackbar.warning(
+            SnackbarParams(t.transaction.form.validators.zero),
+          );
+          return;
+        }
+      }
     }
 
     final transactionToPost = TransactionInDB(
@@ -1036,14 +1044,12 @@ class TransactionFormController extends ChangeNotifier {
       endDate: recurrentRule.ruleRecurrentLimit?.endDate,
       remainingTransactions:
           recurrentRule.ruleRecurrentLimit?.remainingIterations,
-      valueInDestiny: transactionType.isTransfer ? valueInDestiny : null,
+      valueInDestiny: valueInDestiny,
       categoryID: transactionType.isIncomeOrExpense
           ? selectedCategory?.id
           : null,
       debtId: _linkedDebt?.id,
-      receivingAccountID: transactionType.isTransfer
-          ? effectiveTransferToAccount?.id
-          : null,
+      receivingAccountID: transferTo?.id,
       assetID: _transactionToEdit?.assetID,
     );
 
@@ -1362,6 +1368,9 @@ class TransactionFormController extends ChangeNotifier {
   void setFromAccount(Account? a) {
     final changedChargeCurrency = fromAccount?.currencyId != a?.currencyId;
     fromAccount = a;
+    if (dualLegFlowReversed && changedChargeCurrency) {
+      valueInDestinyController.clear();
+    }
     if (transactionType == TransactionType.expense && changedChargeCurrency) {
       _changePurchaseChargeCurrency(a?.currencyId);
     }
@@ -1395,7 +1404,11 @@ class TransactionFormController extends ChangeNotifier {
   }
 
   void setTransferAccount(Account? a) {
+    final currencyChanged = transferAccount?.currencyId != a?.currencyId;
     transferAccount = a;
+    if (!dualLegFlowReversed && currencyChanged) {
+      valueInDestinyController.clear();
+    }
     _safeNotify();
   }
 

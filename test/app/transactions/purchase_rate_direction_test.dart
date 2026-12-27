@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/settings/widgets/purchase_rate_selector.dart';
+import 'package:monekin/app/transactions/form/dialogs/amount_selector.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
 import 'package:monekin/app/transactions/form/widgets/transaction_form_dual_leg_amount_section.dart';
 import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
@@ -21,6 +22,120 @@ import 'transaction_groups_test.dart' show expense, showBody, tile;
 
 void main() {
   useIsolatedAppDatabase();
+
+  test('only a change of receiving currency releases the pinned credit', () {
+    final wallet = expense('Wallet', 1).account;
+    final yen = Currency(
+      code: 'JPY',
+      name: 'Yen',
+      symbol: '¥',
+      decimalPlaces: 0,
+    );
+    final recipient = Account.fromDB(
+      wallet.copyWith(id: 'yen', currencyId: 'JPY'),
+      yen,
+    );
+    final form = TransactionFormController()
+      ..transactionType = TransactionType.transfer
+      ..fromAccount = wallet
+      ..transferAccount = recipient
+      ..setCustomTransferAmounts(true)
+      ..applyTransferDestinationAmount(150, defaultDestinationAmount: 150);
+    addTearDown(form.dispose);
+
+    form.setTransferAccount(
+      Account.fromDB(recipient.copyWith(id: 'yen2'), yen),
+    );
+    expect(form.valueInDestinyToNumber, 150);
+    form.setTransferAccount(wallet);
+    expect(form.valueInDestinyToNumber, isNull);
+
+    form.toggleDualLegFlowDirection();
+    form.setFromAccount(recipient);
+    form.applyTransferDestinationAmount(150, defaultDestinationAmount: 150);
+    form.setTransferAccount(recipient);
+    expect(form.valueInDestinyToNumber, 150);
+    form.setFromAccount(wallet);
+    expect(form.valueInDestinyToNumber, isNull);
+  });
+
+  testWidgets('the keypad preserves suggested and typed bitcoin amounts', (
+    tester,
+  ) async {
+    final bitcoin = Currency(
+      name: 'Bitcoin',
+      symbol: '₿',
+      code: 'BTC',
+      decimalPlaces: 6,
+    );
+    final credits = <double>[];
+    await showBody(
+      tester,
+      SizedBox(
+        height: 620,
+        child: AmountSelector(
+          title: 'Credit',
+          currency: bitcoin,
+          initialAmount: 0.012345,
+          onSubmit: credits.add,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    await tester.longPress(find.byIcon(Icons.backspace_outlined));
+    for (final digit in '.001234'.split('')) {
+      await tester.tap(find.text(digit));
+      await tester.pump();
+    }
+    await tester.tap(find.byIcon(Icons.check_rounded));
+    expect(credits, [0.012345, 0.001234]);
+  });
+
+  testWidgets(
+    'the private calculator hides expressions and rejects sub-yen credits',
+    (tester) async {
+      final privacy = PrivateModeService.instance;
+      privacy.setPrivateMode(true);
+      addTearDown(() => privacy.setPrivateMode(false));
+      final credits = <double>[];
+      await showBody(
+        tester,
+        SizedBox(
+          height: 620,
+          child: AmountSelector(
+            title: 'Credit',
+            initialAmount: 2,
+            onSubmit: credits.add,
+            currency: Currency(
+              code: 'JPY',
+              name: 'Yen',
+              symbol: '¥',
+              decimalPlaces: 0,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.calculate_rounded));
+      await tester.pumpAndSettle();
+      for (final key in ['÷', '5']) {
+        await tester.tap(find.text(key));
+        await tester.pumpAndSettle();
+      }
+      final excluded = find.byType(ExcludeSemantics);
+      expect(
+        find.ancestor(of: find.text('2÷5'), matching: excluded),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(of: find.byType(CurrencyDisplayer), matching: excluded),
+        findsWidgets,
+      );
+
+      await tester.tap(find.byIcon(Icons.check_rounded));
+      expect(credits, isEmpty);
+    },
+  );
 
   test('a manual credit uses the receiving currency precision', () {
     final wallet = expense('Wallet', 1).account;
