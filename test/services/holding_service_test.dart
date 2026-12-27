@@ -194,6 +194,135 @@ void main() {
       expect(market, closeTo(expected * 10, 1e-14));
     }
 
+    for (final (initial, sold, remainder) in [
+      (1.0, 0.99999, 0.00001),
+      (1000.0, 999.999, 0.001),
+    ]) {
+      for (final largeFirst in [true, false]) {
+        test(
+          'equal-time sales close $initial units (large first: $largeFirst)',
+          () async {
+            await transactions.insertTransaction(trade('buy', initial, 1));
+            await transactions.insertTransaction(
+              trade(largeFirst ? 'a' : 'z', -sold, 2),
+            );
+            final limit = await service.saleLimit(
+              accountId: accountId,
+              securityId: securityId,
+              date: DateTime(2026, 1, 2),
+            );
+            expect(limit.allows(remainder), isTrue);
+            expect(limit.allows(remainder + 1e-8), isFalse);
+            await transactions.insertTransaction(
+              trade(largeFirst ? 'z' : 'a', -remainder, 2),
+            );
+            await checkUnits(0);
+
+            // A closed position cannot lend its rounding allowance to another sale.
+            await expectLater(
+              transactions.insertTransaction(trade('extra', -1e-15, 3)),
+              throwsA(isA<InsufficientUnitsException>()),
+            );
+            await transactions.insertTransaction(trade('tiny', 1e-15, 4));
+            await checkUnits(1e-15);
+            await expectLater(
+              transactions.insertTransaction(trade('too-many', -2e-15, 5)),
+              throwsA(isA<InsufficientUnitsException>()),
+            );
+          },
+        );
+      }
+
+      test('a direct sale can close the last $remainder units', () async {
+        await transactions.insertTransaction(trade('buy', initial, 1));
+        await transactions.insertTransaction(trade('sold', -sold, 2));
+        await service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: remainder,
+          pricePerUnit: 10,
+          date: DateTime(2026, 1, 3),
+        );
+        expect(await db.select(db.transactions).get(), hasLength(3));
+        await checkUnits(0);
+      });
+    }
+
+    test(
+      'a snapshot does not fund uncovered sales in single or batch edits',
+      () async {
+        const broker = 'snapshot';
+        await insertAccount(broker, AccountTrackingMode.holdings);
+        await saveSnapshot(
+          accountId: broker,
+          date: DateTime(2026, 1, 1),
+          positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+          cash: 100,
+        );
+        final sale = trade('sale', -2, 3).copyWith(
+          accountID: broker,
+          status: const Value(TransactionStatus.voided),
+        );
+        final buy = trade('buy', 1, 2);
+        await transactions.insertTransaction(sale);
+        await transactions.insertTransaction(buy);
+
+        await expectLater(
+          transactions.updateStatus(sale.id, TransactionStatus.reconciled),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        await expectLater(
+          transactions.updateTransactions([
+            trade('buy', 3, 2),
+            sale.copyWith(status: const Value(TransactionStatus.reconciled)),
+          ]),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([buy, sale]),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          1,
+        );
+        expect(
+          (await service.getHolding(broker, securityId).first)!.quantity,
+          7,
+        );
+        expect(
+          (await service.getAccountSnapshots(broker).first).single.cash,
+          100,
+        );
+      },
+    );
+
+    test('old deficits can shrink in snapshot mode without changing the mirrored position', () async {
+      const broker = 'repair';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 1, 1),
+        positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+      );
+      await insertTrade(
+        account: broker,
+        quantity: 1,
+        price: 10,
+        date: DateTime(2026, 1, 2),
+      );
+      final sale = trade('legacy', -3, 3).copyWith(accountID: broker);
+      await db.into(db.transactions).insert(sale);
+      final reduced = sale.copyWith(quantity: const Value(-2), value: 20);
+      await transactions.updateTransaction(reduced);
+      await expectLater(
+        transactions.updateTransactions([sale]),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      expect(await db.select(db.transactions).get(), contains(reduced));
+      expect((await service.getHolding(broker, securityId).first)!.quantity, 7);
+    });
+
     for (final saleFirst in [true, false]) {
       test(
         'buys precede sales at equal instants regardless of IDs (sale first: $saleFirst)',

@@ -1,4 +1,6 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
@@ -11,6 +13,7 @@ import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/date-utils/date_period.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
@@ -72,6 +75,101 @@ void main() {
       expected,
     );
   }
+
+  test(
+    'Accept today cannot credit an uncovered sale after switching to snapshots',
+    () async {
+      final account = await open(
+        'settlement',
+        initial: 100,
+        tracking: AccountTrackingMode.transactions,
+      );
+      final transactions = TransactionService.instance;
+      await SecurityService.instance.insertSecurity(
+        const SecurityInDB(
+          id: 'settlement-stock',
+          name: 'Stock',
+          type: SecurityType.stock,
+          currencyId: 'USD',
+          currentPrice: 10,
+        ),
+      );
+      final now = DateTime.now();
+      for (final (id, date, qty, status) in [
+        ('purchased', now.subtract(const Duration(hours: 2)), 2.0, null),
+        (
+          'scheduled',
+          now.add(const Duration(days: 1)),
+          -2.0,
+          TransactionStatus.pending,
+        ),
+        ('sold', now.subtract(const Duration(hours: 1)), -2.0, null),
+      ]) {
+        await transactions.insertTransaction(
+          TransactionInDB(
+            id: id,
+            date: date,
+            type: TransactionType.investment,
+            accountID: account.id,
+            securityID: 'settlement-stock',
+            quantity: qty,
+            pricePerUnit: 10,
+            value: -qty * 10,
+            status: status,
+            isHidden: false,
+          ),
+        );
+      }
+
+      await holdings.convertTrackingMode(
+        accountId: account.id,
+        to: AccountTrackingMode.holdings,
+        date: now,
+        snapshotCash: 100,
+      );
+      await accounts.updateAccount(
+        account.copyWith(trackingMode: AccountTrackingMode.holdings),
+      );
+      final switched = (await accounts.getAccountById(account.id).first)!;
+      final pending = (await transactions
+          .getTransactionById('scheduled')
+          .first)!;
+      await expectLater(
+        transactions.updateTransaction(
+          buildAcceptedTransaction(pending, datetime: DateTime.now()),
+        ),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+
+      expect(
+        (await transactions.getTransactionById('scheduled').first)!.status,
+        TransactionStatus.pending,
+      );
+      await checkBalances(switched, DateTime.now(), 100);
+      expect(await holdings.getHoldingsForAccount(account.id).first, isEmpty);
+
+      await transactions.updateTransaction(
+        pending.copyWith(
+          date: DateTime.now(),
+          status: const Value(TransactionStatus.voided),
+        ),
+      );
+      await expectLater(
+        transactions.updateStatus(pending.id, TransactionStatus.reconciled),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      expect(
+        (await transactions.getTransactionById(pending.id).first)!.status,
+        TransactionStatus.voided,
+      );
+      await holdings.convertTrackingMode(
+        accountId: account.id,
+        to: AccountTrackingMode.transactions,
+      );
+      await accounts.updateAccount(account);
+      await checkBalances(account, DateTime.now(), 100);
+    },
+  );
 
   test('balance charts stay at local midnight through both clock changes', () {
     for (final start in [DateTime(2026, 3, 7), DateTime(2026, 10, 31)]) {

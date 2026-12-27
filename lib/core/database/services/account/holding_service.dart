@@ -28,6 +28,22 @@ class FutureTradeException implements Exception {
   const FutureTradeException();
 }
 
+/// Keep the displayed quantity separate from rounding error and a restored
+/// sale's existing shortfall. Neither becomes additional units in the ledger.
+class SaleLimit {
+  const SaleLimit._(this.units, this._roundoff, this._existingShortfall);
+
+  final double units;
+  final double _roundoff;
+  final double _existingShortfall;
+
+  bool allows(double quantity) => HoldingService.canSell(
+    quantity,
+    units + _existingShortfall,
+    roundoff: _roundoff,
+  );
+}
+
 /// Manages [holdings] (positions of a [security] inside an account) using a
 /// weighted-average cost basis, and records the matching cash trades.
 class HoldingService {
@@ -51,15 +67,25 @@ class HoldingService {
        _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
        _securities = SecurityService.forTesting(db);
 
-  // Only cancel floating-point residue relative to the position being sold.
-  // An absolute allowance can discard a real acquisition or sell from zero.
-  static const _relativeTolerance = 1e-12;
+  // Double precision error is proportional to the operands. After a near-total
+  // sale the residual alone is too small to estimate that error.
+  static const _epsilon = 2.220446049250313e-16;
+  static const _nextRoundoff = '(r.roundoff + (r.qty + ABS(t.q)) * $_epsilon)';
 
-  static bool canSell(double quantity, double available) =>
+  static bool _withinLimit(
+    double amount,
+    double limit, {
+    double roundoff = 0,
+  }) => limit > 0 && amount - limit <= roundoff + (limit + amount) * _epsilon;
+
+  static bool canSell(
+    double quantity,
+    double available, {
+    double roundoff = 0,
+  }) =>
       quantity.isFinite &&
       quantity > 0 &&
-      available > 0 &&
-      quantity - available <= available * _relativeTolerance;
+      _withinLimit(quantity, available, roundoff: roundoff);
 
   // One chronology for limits, validation, current positions and valuation.
   // At the same instant, buys fund sales regardless of their IDs.
@@ -88,19 +114,24 @@ class HoldingService {
         ${fullHistory ? '' : 'WHERE julianday(date) <= julianday(?1)'}
       ),
       -- Track the shortfall of each sale separately from the displayed quantity.
-      replay(accountID, securityID, rn, qty, avgCost, shortfall) AS (
+      replay(accountID, securityID, rn, qty, avgCost, shortfall, roundoff) AS (
         SELECT accountID, securityID, rn,
-               MAX(q, 0), CASE WHEN q > 0 THEN p ELSE 0 END, MAX(-q, 0)
+               MAX(q, 0), CASE WHEN q > 0 THEN p ELSE 0 END, MAX(-q, 0),
+               MAX(q, 0) * $_epsilon
         FROM trades WHERE rn = 1
         UNION ALL
         SELECT t.accountID, t.securityID, t.rn,
-               CASE WHEN r.qty + t.q > r.qty * $_relativeTolerance
+               CASE WHEN t.q >= 0 OR r.qty + t.q > $_nextRoundoff
                     THEN r.qty + t.q ELSE 0 END,
                CASE WHEN t.q > 0
                     THEN ((r.qty * r.avgCost) + (t.q * t.p)) / (r.qty + t.q)
                     ELSE r.avgCost END,
-               CASE WHEN -(r.qty + t.q) > r.qty * $_relativeTolerance
-                    THEN -(r.qty + t.q) ELSE 0 END
+               CASE WHEN r.qty = 0 THEN MAX(-t.q, 0)
+                    WHEN -(r.qty + t.q) > $_nextRoundoff
+                    THEN -(r.qty + t.q) ELSE 0 END,
+               CASE WHEN r.qty = 0 THEN MAX(t.q, 0) * $_epsilon
+                    WHEN r.qty + t.q <= $_nextRoundoff THEN 0
+                    ELSE $_nextRoundoff END
         FROM replay r
         JOIN trades t ON t.accountID = r.accountID
                      AND t.securityID = r.securityID
@@ -637,12 +668,12 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
-      final available = await availableUnitsForSale(
+      final limit = await saleLimit(
         accountId: accountId,
         securityId: securityId,
         date: tradeDate,
       );
-      if (!canSell(quantity, available)) return;
+      if (!limit.allows(quantity)) return;
 
       await _recordTrade(
         accountId: accountId,
@@ -726,6 +757,18 @@ class HoldingService {
     required String securityId,
     required DateTime date,
     String? editingId,
+  }) async => (await saleLimit(
+    accountId: accountId,
+    securityId: securityId,
+    date: date,
+    editingId: editingId,
+  )).units;
+
+  Future<SaleLimit> saleLimit({
+    required String accountId,
+    required String securityId,
+    required DateTime date,
+    String? editingId,
   }) async {
     final replay = await _replayTrades(
       accountId,
@@ -733,7 +776,11 @@ class HoldingService {
       saleDate: date,
       editingId: editingId,
     );
-    return replay.available;
+    final existing = editingId == null
+        ? 0.0
+        : (await saleShortfalls(accountId, securityId))[editingId] ?? 0.0;
+
+    return SaleLimit._(replay.available, replay.roundoff, existing);
   }
 
   Future<
@@ -741,6 +788,7 @@ class HoldingService {
       double quantity,
       double avgCost,
       double available,
+      double roundoff,
       Map<String, double> shortfalls,
     })
   >
@@ -766,7 +814,7 @@ class HoldingService {
         .customSelect(
           '''
           $replay
-          SELECT t.id, r.qty, r.avgCost, r.shortfall,
+          SELECT t.id, r.qty, r.avgCost, r.shortfall, r.roundoff,
                  t.instant <= julianday(?1) AS effective,
                  t.instant > julianday(?4) AS later
           FROM replay r JOIN trades t ON t.rn = r.rn
@@ -784,11 +832,17 @@ class HoldingService {
 
     QueryRow? current;
     var quantity = 0.0;
+    var roundoff = 0.0;
     var limit = double.infinity;
+    var limitRoundoff = 0.0;
     final shortfalls = <String, double>{};
     for (final row in rows) {
-      if (row.read<bool>('later') && quantity < limit) limit = quantity;
+      if (row.read<bool>('later') && quantity < limit) {
+        limit = quantity;
+        limitRoundoff = roundoff;
+      }
       quantity = row.read<double>('qty');
+      roundoff = row.read<double>('roundoff');
       if (row.read<bool>('effective')) current = row;
 
       final missing = row.read<double>('shortfall');
@@ -799,6 +853,7 @@ class HoldingService {
       quantity: current?.read<double>('qty') ?? 0.0,
       avgCost: current?.read<double>('avgCost') ?? 0.0,
       available: quantity < limit ? quantity : limit,
+      roundoff: quantity < limit ? roundoff : limitRoundoff,
       shortfalls: shortfalls,
     );
   }
@@ -809,21 +864,25 @@ class HoldingService {
   ) async => (await _replayTrades(accountId, securityId)).shortfalls;
 
   /// A restored ledger may already contain an uncovered sale. Permit repairs
-  /// that leave each existing shortfall unchanged or smaller.
+  /// that leave each existing shortfall unchanged or smaller. Pass
+  /// [updateHolding] as false for accounts that mirror a snapshot.
   Future<void> recomputeHolding({
     required String accountId,
     required String securityId,
     Map<String, double>? previousShortfalls,
+    bool updateHolding = true,
   }) async {
     final replay = await _replayTrades(accountId, securityId);
     if (previousShortfalls != null) {
       for (final entry in replay.shortfalls.entries) {
         final previous = previousShortfalls[entry.key] ?? 0;
-        if (entry.value - previous > previous * _relativeTolerance) {
+        if (!_withinLimit(entry.value, previous)) {
           throw const InsufficientUnitsException();
         }
       }
     }
+
+    if (!updateHolding) return;
 
     await setHolding(
       accountId: accountId,

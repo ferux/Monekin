@@ -153,7 +153,7 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController priceController = TextEditingController();
   bool _securityTradeIsSell;
 
-  double? _saleLimit;
+  SaleLimit? _saleLimit;
 
   // The price is in the security currency but the cash moves in the account
   // one. When they differ, the cash amount is its own field: filled in with
@@ -181,10 +181,9 @@ class TransactionFormController extends ChangeNotifier {
   bool get securityTradeIsBuy => !_securityTradeIsSell;
 
   /// Excludes the trade being edited. Null while its sale limit is loading.
-  double? get securityTradeAvailableUnits => _saleLimit;
+  double? get securityTradeAvailableUnits => _saleLimit?.units;
 
-  bool canSell(double quantity) =>
-      HoldingService.canSell(quantity, _saleLimit ?? 0);
+  bool canSell(double quantity) => _saleLimit?.allows(quantity) ?? false;
 
   double get securityTradeQuantity =>
       double.tryParse(quantityController.text.trim().replaceAll(',', '.')) ?? 0;
@@ -521,7 +520,7 @@ class TransactionFormController extends ChangeNotifier {
     final tradeDate = date;
     if (account == null || security == null) return;
 
-    final available = await HoldingService.instance.availableUnitsForSale(
+    final available = await HoldingService.instance.saleLimit(
       accountId: account.id,
       securityId: security.id,
       date: tradeDate,

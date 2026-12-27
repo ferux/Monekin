@@ -91,7 +91,8 @@ class TransactionService {
   Future<void> _refreshPositions(_PositionShortfalls positions) async {
     if (positions.isEmpty) return;
 
-    // Holdings-mode accounts mirror their latest snapshot.
+    // Validate posted sales in both modes. Only ledger accounts derive their
+    // visible positions from trades. Other accounts mirror a saved snapshot.
     final accountIds = positions.keys.map((p) => p.accountId).toSet();
     final accounts =
         await (db.select(db.accounts)..where(
@@ -106,11 +107,11 @@ class TransactionService {
 
     for (final entry in positions.entries) {
       final position = entry.key;
-      if (!ledgerAccounts.contains(position.accountId)) continue;
       await _holdings.recomputeHolding(
         accountId: position.accountId,
         securityId: position.securityId,
         previousShortfalls: entry.value,
+        updateHolding: ledgerAccounts.contains(position.accountId),
       );
     }
   }
