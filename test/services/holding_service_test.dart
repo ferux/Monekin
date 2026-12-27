@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
@@ -262,6 +264,112 @@ void main() {
         expect(
           (await service.getHolding(accountId, securityId).first)!.quantity,
           2,
+        );
+      },
+    );
+
+    test(
+      'restored future buys are unavailable on every current position view',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(Currency(code: 'USD', name: 'Dollar', symbol: r'$'));
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 2,
+          price: 10,
+          date: now.subtract(const Duration(hours: 1)),
+        );
+        await insertTrade(
+          quantity: 2,
+          price: 30,
+          date: now.add(const Duration(days: 2)),
+          status: TransactionStatus.reconciled,
+        );
+        await insertHolding(accountId, securityId, quantity: 4, avgCost: 20);
+        final trades = await db.select(db.transactions).get();
+        final position = (await service
+            .getHolding(accountId, securityId)
+            .first)!;
+        expect((position.quantity, position.avgCostPrice), (2, 10));
+        expect(
+          (await service.getHoldingsForAccount(accountId).first)
+              .single
+              .quantity,
+          2,
+        );
+        expect((await service.getAllHoldings().first).single.quantity, 2);
+        expect(
+          (await service.getHoldingsForSecurity(securityId).first)
+              .single
+              .data
+              .quantity,
+          2,
+        );
+
+        await service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 3,
+          pricePerUnit: 10,
+        );
+        await service.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final cache = await db.select(db.holdings).getSingle();
+        expect((cache.quantity, cache.avgCostPrice), (2, 10));
+        expect(await db.select(db.transactions).get(), unorderedEquals(trades));
+      },
+    );
+
+    test(
+      'a live position appears when a restored buy falls due without a write',
+      () async {
+        var now = DateTime(2026, 1, 3);
+        final due = now.add(const Duration(milliseconds: 150));
+        final live = HoldingService.forTesting(db, clock: () => now);
+        await insertTrade(
+          quantity: 2,
+          price: 12,
+          date: due,
+          status: TransactionStatus.reconciled,
+        );
+        await live.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final positions = StreamIterator(
+          live.getHolding(accountId, securityId),
+        );
+        final values = StreamIterator(
+          live.getHoldingsMarketValue(accountIds: [accountId]),
+        );
+        addTearDown(positions.cancel);
+        addTearDown(values.cancel);
+        expect(await positions.moveNext(), isTrue);
+        expect(positions.current, isNull);
+        expect(await values.moveNext(), isTrue);
+        expect(values.current, 0);
+
+        now = due;
+        expect(
+          await positions.moveNext().timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(positions.current!.quantity, 2);
+        expect(
+          await values.moveNext().timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(values.current, 20);
+        expect(
+          (await live.getHoldingsForAccount(accountId).first).single.quantity,
+          2,
+        );
+        expect(
+          (await db.select(db.transactions).getSingle()).status,
+          TransactionStatus.reconciled,
         );
       },
     );

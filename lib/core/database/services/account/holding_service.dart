@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -26,98 +28,244 @@ class FutureTradeException implements Exception {
 /// weighted-average cost basis, and records the matching cash trades.
 class HoldingService {
   final AppDB db;
+  final DateTime Function() _now;
   final ExchangeRateService _exchangeRates;
   final SecurityService _securities;
 
   HoldingService._(this.db)
-    : _exchangeRates = ExchangeRateService.instance,
+    : _now = DateTime.now,
+      _exchangeRates = ExchangeRateService.instance,
       _securities = SecurityService.instance;
   static final HoldingService instance = HoldingService._(AppDB.instance);
 
   /// Creates a service bound to a specific (test) database.
-  HoldingService.forTesting(this.db, {ExchangeRateService? exchangeRates})
-    : _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
-      _securities = SecurityService.forTesting(db);
+  HoldingService.forTesting(
+    this.db, {
+    ExchangeRateService? exchangeRates,
+    DateTime Function()? clock,
+  }) : _now = clock ?? DateTime.now,
+       _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
+       _securities = SecurityService.forTesting(db);
 
-  Stream<List<HoldingWithSecurity>> getHoldingsForAccount(String accountId) {
-    final query = db.select(db.holdings).join([
-      innerJoin(
-        db.securities,
-        db.securities.id.equalsExp(db.holdings.securityID),
+  // Reuse the valuation replay for live positions. A restored holdings row
+  // can include a future trade, or be absent because of a future sale.
+  static String _tradeReplaySql(String tradesAccountFilter) =>
+      '''
+      WITH RECURSIVE posted AS (
+        SELECT t.id, t.accountID, t.securityID, t.date, t.quantity, t.pricePerUnit
+        FROM transactions t
+        JOIN accounts a ON a.id = t.accountID
+        WHERE t.type = 'N' AND t.securityID IS NOT NULL
+          AND a.trackingMode = 'transactions'
+          AND t.intervalPeriod IS NULL
+          AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
+          $tradesAccountFilter
       ),
-    ])..where(db.holdings.accountID.equals(accountId));
+      trades AS (
+        SELECT accountID, securityID,
+          COALESCE(quantity, 0) AS q,
+          COALESCE(pricePerUnit, 0) AS p,
+          ROW_NUMBER() OVER (
+            PARTITION BY accountID, securityID ORDER BY julianday(date), id
+          ) AS rn
+        FROM posted WHERE julianday(date) <= julianday(?1)
+      ),
+      -- Running weighted-average cost, mirroring `recomputeHolding`: buys move
+      -- the average, sells only shrink the quantity, and a position that closes
+      -- leaves a quantity of 0 so the next buy starts a fresh cost basis.
+      replay(accountID, securityID, rn, qty, avgCost) AS (
+        SELECT accountID, securityID, rn,
+               CASE WHEN q > 0 THEN q ELSE 0 END,
+               CASE WHEN q > 0 THEN p ELSE 0 END
+        FROM trades WHERE rn = 1
+        UNION ALL
+        SELECT t.accountID, t.securityID, t.rn,
+               CASE WHEN t.q > 0 OR r.qty + t.q > 0.0000001
+                    THEN r.qty + t.q ELSE 0 END,
+               CASE WHEN t.q > 0
+                    THEN ((r.qty * r.avgCost) + (t.q * t.p)) / (r.qty + t.q)
+                    ELSE r.avgCost END
+        FROM replay r
+        JOIN trades t ON t.accountID = r.accountID
+                     AND t.securityID = r.securityID
+                     AND t.rn = r.rn + 1
+      ),
+      tradedPosition AS (
+        SELECT accountID, securityID, qty, avgCost FROM (
+          SELECT accountID, securityID, qty, avgCost,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY accountID, securityID ORDER BY rn DESC
+                 ) AS isLast
+          FROM replay
+        ) WHERE isLast = 1
+      )
+      ''';
 
-    return query.watch().map(
-      (rows) => rows
-          .map(
-            (row) => HoldingWithSecurity(
-              holding: row.readTable(db.holdings),
-              security: row.readTable(db.securities),
-            ),
-          )
-          .toList(),
+  Selectable<QueryRow> _positionsAt(
+    DateTime at, {
+    String? accountId,
+    String? securityId,
+  }) {
+    final variables = <Variable>[
+      Variable.withDateTime(at),
+      if (accountId != null) Variable.withString(accountId),
+      if (securityId != null) Variable.withString(securityId),
+    ];
+    String scope(String alias) => [
+      if (accountId != null) 'AND $alias.accountID = ?2',
+      if (securityId != null) 'AND $alias.securityID = ?${variables.length}',
+    ].join(' ');
+
+    return db.customSelect(
+      '''
+      ${_tradeReplaySql(scope('t'))},
+      positions AS (
+        SELECT h.id, h.accountID, h.securityID, h.quantity, h.avgCostPrice
+        FROM holdings h
+        WHERE NOT EXISTS (
+          SELECT 1 FROM posted t
+          WHERE t.accountID = h.accountID AND t.securityID = h.securityID
+        ) ${scope('h')}
+        UNION ALL
+        SELECT COALESCE(h.id, p.accountID || ':' || p.securityID),
+               p.accountID, p.securityID, p.qty, p.avgCost
+        FROM tradedPosition p
+        LEFT JOIN holdings h ON h.accountID = p.accountID AND h.securityID = p.securityID
+        WHERE p.qty > 0.0000001
+      )
+      SELECT s.*, p.id AS holdingId, p.accountID, p.securityID, p.quantity, p.avgCostPrice
+      FROM positions p LEFT JOIN securities s ON s.id = p.securityID
+    ''',
+      variables: variables,
+      readsFrom: {db.holdings, db.transactions, db.accounts, db.securities},
     );
   }
 
-  /// All holdings across every account, joined with their security.
-  Stream<List<HoldingWithSecurity>> getAllHoldings() {
-    final query = db.select(db.holdings).join([
-      innerJoin(
-        db.securities,
-        db.securities.id.equalsExp(db.holdings.securityID),
-      ),
-    ]);
+  HoldingInDB _position(QueryRow row) => HoldingInDB(
+    id: row.read<String>('holdingId'),
+    accountID: row.read<String>('accountID'),
+    securityID: row.read<String>('securityID'),
+    quantity: row.read<double>('quantity'),
+    avgCostPrice: row.read<double>('avgCostPrice'),
+  );
 
-    return query.watch().map(
-      (rows) => rows
-          .map(
-            (row) => HoldingWithSecurity(
-              holding: row.readTable(db.holdings),
-              security: row.readTable(db.securities),
-            ),
-          )
-          .toList(),
-    );
+  // Only legacy posted trades need a wake-up. A new subscription (including
+  // after reopening a backup) always starts from the actual current instant.
+  Stream<DateTime> _tradeInstants({
+    Iterable<String>? accountIds,
+    String? securityId,
+  }) {
+    final t = db.transactions;
+    final a = db.accounts;
+    final dates =
+        db.selectOnly(t).join([
+            innerJoin(a, a.id.equalsExp(t.accountID), useColumns: false),
+          ])
+          ..addColumns([t.date])
+          ..where(
+            t.type.equalsValue(TransactionType.investment) &
+                t.securityID.isNotNull() &
+                _countsAsTrade(t) &
+                a.trackingMode.equalsValue(AccountTrackingMode.transactions) &
+                t.date.julianday.isBiggerThan(
+                  Variable.withDateTime(_now()).julianday,
+                ),
+          );
+    if (accountIds != null) dates.where(t.accountID.isIn(accountIds));
+    if (securityId != null) dates.where(t.securityID.equals(securityId));
+
+    return dates.watch().switchMap((rows) {
+      final times = rows.map((row) => row.read(t.date)!).sorted();
+      return Stream<DateTime>.multi((events) {
+        Timer? timer;
+        void publish() {
+          final now = _now();
+          events.add(now);
+          final next = times.firstWhereOrNull((date) => date.isAfter(now));
+          if (next != null) timer = Timer(next.difference(now), publish);
+        }
+
+        events.onCancel = () => timer?.cancel();
+        publish();
+      });
+    });
   }
 
-  /// Every position of a given [securityId] across accounts, each joined with
-  /// its account (with currency, so its icon/color can be displayed via
-  /// [Account.displayIcon]) and the security (so market value / P&L can be
-  /// derived).
+  Stream<List<HoldingWithSecurity>> _watchHoldings({
+    String? accountId,
+    String? securityId,
+  }) {
+    return _tradeInstants(
+          accountIds: accountId == null ? null : [accountId],
+          securityId: securityId,
+        )
+        .switchMap(
+          (at) => _positionsAt(
+            at,
+            accountId: accountId,
+            securityId: securityId,
+          ).watch(),
+        )
+        .map(
+          (rows) => [
+            for (final row in rows)
+              if (row.data['id'] != null)
+                HoldingWithSecurity(
+                  holding: _position(row),
+                  security: db.securities.map(row.data),
+                ),
+          ],
+        );
+  }
+
+  Stream<List<HoldingWithSecurity>> getHoldingsForAccount(String accountId) =>
+      _watchHoldings(accountId: accountId);
+
+  Stream<List<HoldingWithSecurity>> getAllHoldings() => _watchHoldings();
+
   Stream<List<({HoldingWithSecurity data, Account account})>>
   getHoldingsForSecurity(String securityId) {
-    final query = db.select(db.holdings).join([
-      innerJoin(
-        db.securities,
-        db.securities.id.equalsExp(db.holdings.securityID),
-      ),
-      innerJoin(db.accounts, db.accounts.id.equalsExp(db.holdings.accountID)),
-      innerJoin(
-        db.currencies,
-        db.currencies.code.equalsExp(db.accounts.currencyId),
-      ),
-    ])..where(db.holdings.securityID.equals(securityId));
+    return _watchHoldings(securityId: securityId).switchMap((positions) {
+      final byAccount = {for (final p in positions) p.holding.accountID: p};
+      final query = db.select(db.accounts).join([
+        innerJoin(
+          db.currencies,
+          db.currencies.code.equalsExp(db.accounts.currencyId),
+        ),
+      ])..where(db.accounts.id.isIn(byAccount.keys));
 
-    return query.watch().map(
-      (rows) => rows
-          .map(
-            (row) => (
-              data: HoldingWithSecurity(
-                holding: row.readTable(db.holdings),
-                security: row.readTable(db.securities),
-              ),
+      return query.watch().map(
+        (rows) => [
+          for (final row in rows)
+            (
+              data: byAccount[row.readTable(db.accounts).id]!,
               account: Account.fromDB(
                 row.readTable(db.accounts),
                 row.readTable(db.currencies),
               ),
             ),
-          )
-          .toList(),
-    );
+        ],
+      );
+    });
   }
 
+  Selectable<HoldingInDB> _positionAt(
+    DateTime at,
+    String accountId,
+    String securityId,
+  ) => _positionsAt(
+    at,
+    accountId: accountId,
+    securityId: securityId,
+  ).map(_position);
+
   Stream<HoldingInDB?> getHolding(String accountId, String securityId) {
-    return _selectHolding(accountId, securityId).watchSingleOrNull();
+    return _tradeInstants(
+      accountIds: [accountId],
+      securityId: securityId,
+    ).switchMap(
+      (at) => _positionAt(at, accountId, securityId).watchSingleOrNull(),
+    );
   }
 
   /// Whether an account holds anything that only makes sense in an investment
@@ -308,7 +456,11 @@ class HoldingService {
     >
   >
   _watchPositionValuations({DateTime? date, Iterable<String>? accountIds}) {
-    final effectiveDate = date ?? DateTime.now();
+    if (date == null) {
+      return _tradeInstants(accountIds: accountIds).switchMap(
+        (at) => _watchPositionValuations(date: at, accountIds: accountIds),
+      );
+    }
 
     // ?1 is the date; ?2.. are the (optional) account ids. Numbered parameters
     // let the same value be referenced from several places in the query.
@@ -324,53 +476,7 @@ class HoldingService {
 
     final sql =
         '''
-      WITH RECURSIVE trades AS (
-        SELECT
-          t.accountID AS accountID,
-          t.securityID AS securityID,
-          COALESCE(t.quantity, 0) AS q,
-          COALESCE(t.pricePerUnit, 0) AS p,
-          ROW_NUMBER() OVER (
-            PARTITION BY t.accountID, t.securityID ORDER BY julianday(t.date), t.id
-          ) AS rn
-        FROM transactions t
-        JOIN accounts a ON a.id = t.accountID
-        WHERE t.type = 'N' AND t.securityID IS NOT NULL
-          AND a.trackingMode = 'transactions'
-          AND julianday(t.date) <= julianday(?1)
-          AND t.intervalPeriod IS NULL
-          AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
-          $tradesAccountFilter
-      ),
-      -- Running weighted-average cost, mirroring `recomputeHolding`: buys move
-      -- the average, sells only shrink the quantity, and a position that closes
-      -- leaves a quantity of 0 so the next buy starts a fresh cost basis.
-      replay(accountID, securityID, rn, qty, avgCost) AS (
-        SELECT accountID, securityID, rn,
-               CASE WHEN q > 0 THEN q ELSE 0 END,
-               CASE WHEN q > 0 THEN p ELSE 0 END
-        FROM trades WHERE rn = 1
-        UNION ALL
-        SELECT t.accountID, t.securityID, t.rn,
-               CASE WHEN t.q > 0 OR r.qty + t.q > 0.0000001
-                    THEN r.qty + t.q ELSE 0 END,
-               CASE WHEN t.q > 0
-                    THEN ((r.qty * r.avgCost) + (t.q * t.p)) / (r.qty + t.q)
-                    ELSE r.avgCost END
-        FROM replay r
-        JOIN trades t ON t.accountID = r.accountID
-                     AND t.securityID = r.securityID
-                     AND t.rn = r.rn + 1
-      ),
-      tradedPosition AS (
-        SELECT accountID, securityID, qty, avgCost FROM (
-          SELECT accountID, securityID, qty, avgCost,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY accountID, securityID ORDER BY rn DESC
-                 ) AS isLast
-          FROM replay
-        ) WHERE isLast = 1
-      ),
+      ${_tradeReplaySql(tradesAccountFilter)},
       universe AS (
         SELECT accountID, securityID FROM tradedPosition
         UNION
@@ -418,7 +524,7 @@ class HoldingService {
       ''';
 
     final variables = <Variable>[
-      Variable.withDateTime(effectiveDate),
+      Variable.withDateTime(date),
       if (accountIds != null)
         for (final id in accountIds) Variable.withString(id),
     ];
@@ -477,40 +583,20 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
-      final existing = await _selectHolding(
+      final existing = await _positionAt(
+        _now(),
         accountId,
         securityId,
       ).getSingleOrNull();
-
-      if (existing == null) {
-        await db
-            .into(db.holdings)
-            .insert(
-              HoldingInDB(
-                id: generateUUID(),
-                accountID: accountId,
-                securityID: securityId,
-                quantity: quantity,
-                avgCostPrice: pricePerUnit,
-              ),
-            );
-      } else {
-        final newQty = existing.quantity + quantity;
-        final newAvg = newQty <= 0
-            ? pricePerUnit
-            : ((existing.quantity * existing.avgCostPrice) +
-                      (quantity * pricePerUnit)) /
-                  newQty;
-
-        await (db.update(
-          db.holdings,
-        )..where((t) => t.id.equals(existing.id))).write(
-          HoldingsCompanion(
-            quantity: Value(newQty),
-            avgCostPrice: Value(newAvg),
-          ),
-        );
-      }
+      final held = existing?.quantity ?? 0;
+      final cost = held * (existing?.avgCostPrice ?? 0);
+      final total = held + quantity;
+      await setHolding(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: total,
+        avgCostPrice: (cost + quantity * pricePerUnit) / total,
+      );
 
       await _recordTrade(
         accountId: accountId,
@@ -548,24 +634,19 @@ class HoldingService {
     final tradeDate = date ?? DateTime.now();
 
     await db.transaction(() async {
-      final existing = await _selectHolding(
+      final existing = await _positionAt(
+        _now(),
         accountId,
         securityId,
       ).getSingleOrNull();
+      if (existing == null || quantity > existing.quantity + 0.0000001) return;
 
-      if (existing == null) return;
-      if (quantity > existing.quantity + 0.0000001) return;
-
-      final newQty = existing.quantity - quantity;
-
-      if (newQty <= 0.0000001) {
-        await (db.delete(
-          db.holdings,
-        )..where((t) => t.id.equals(existing.id))).go();
-      } else {
-        await (db.update(db.holdings)..where((t) => t.id.equals(existing.id)))
-            .write(HoldingsCompanion(quantity: Value(newQty)));
-      }
+      await setHolding(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: existing.quantity - quantity,
+        avgCostPrice: existing.avgCostPrice,
+      );
 
       await _recordTrade(
         accountId: accountId,
@@ -655,7 +736,10 @@ class HoldingService {
                 (t) =>
                     t.accountID.equals(accountId) &
                     t.securityID.equals(securityId) &
-                    _countsAsTrade(t),
+                    _countsAsTrade(t) &
+                    t.date.julianday.isSmallerOrEqual(
+                      Variable.withDateTime(_now()).julianday,
+                    ),
               )
               ..orderBy([
                 (t) => OrderingTerm.asc(t.date.julianday),
@@ -1139,13 +1223,12 @@ class HoldingService {
     String? anchorTradeTitle,
     double snapshotCash = 0,
   }) async {
-    final positions = await (db.select(
-      db.holdings,
-    )..where((h) => h.accountID.equals(accountId))).get();
-
+    final effectiveDate = date ?? _now();
+    final positions = await _positionsAt(
+      effectiveDate,
+      accountId: accountId,
+    ).map(_position).get();
     if (positions.isEmpty) return;
-
-    final effectiveDate = date ?? DateTime.now();
 
     if (to == AccountTrackingMode.holdings) {
       await saveAccountSnapshot(
