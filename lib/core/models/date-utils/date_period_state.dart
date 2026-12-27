@@ -23,6 +23,9 @@ class DatePeriodState {
   DateTime? get startDate => getDates().$1;
   DateTime? get endDate => getDates().$2;
 
+  DateTime? get openingBalanceDate => startDate?.balanceBeforeBoundary;
+  DateTime? get closingBalanceDate => endDate?.balanceBeforeBoundary;
+
   @override
   String toString() {
     return 'DatePeriodState(datePeriod: $datePeriod, modifier $periodModifier) -> [$startDate, $endDate]';

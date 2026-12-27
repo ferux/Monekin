@@ -56,7 +56,7 @@ class FundEvolutionInfo extends StatelessWidget {
                       accountService.getAccountsMoney(
                         accountIds: accounts.map((e) => e.id),
                         trFilters: filters,
-                        date: dateRange.endDate,
+                        date: dateRange.closingBalanceDate,
                       ),
                       accountService.getAccountsBalanceRelativeChange(
                         accounts: accounts,
@@ -193,10 +193,9 @@ class _FundEvolutionLineChartState extends State<FundEvolutionLineChart> {
     final balances = <Stream<double>>[];
 
     DateTime currentDay = timeRange.start.justDay();
-    final dayRange = ((timeRange.end.difference(timeRange.start).inDays) / 100)
-        .ceil();
+    final dayRange = (timeRange.duration.inDays / 100).ceil().clamp(1, 3650);
 
-    while (currentDay.compareTo(timeRange.end) < 0) {
+    while (true) {
       dates.add(currentDay);
       labels.add(getMMMdDateFormatBasedOnYear(currentDay).text);
 
@@ -204,11 +203,13 @@ class _FundEvolutionLineChartState extends State<FundEvolutionLineChart> {
         AccountService.instance.getAccountsMoney(
           accountIds: widget.accountsIds,
           trFilters: widget.filters,
-          date: currentDay,
+          date: currentDay.balanceBeforeBoundary,
         ),
       );
 
-      currentDay = currentDay.add(Duration(days: dayRange));
+      if (currentDay == timeRange.end) break;
+      final next = currentDay.justDay(dayOffset: dayRange);
+      currentDay = next.isBefore(timeRange.end) ? next : timeRange.end;
     }
 
     return Rx.combineLatest<double, List<TimeSeriesLabeledPoint>>(

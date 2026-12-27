@@ -133,6 +133,7 @@
     "csv_preview_error": "Couldn't prepare the CSV preview"
   },
   "FERUX_FX": {
+    "currency_edit_locked": "This currency is in use. You can still change its name and symbol.",
     "currency_in_use": "This currency is still in use. Removing it would affect saved data or your preferred currency.",
     "effective_rate": "Effective rate",
     "received_amount": "Received",

@@ -83,12 +83,14 @@ class _DashboardBalanceChartState extends State<DashboardBalanceChart> {
           DateTime cursor = start.justDay();
           while (cursor.isBefore(end)) {
             dates.add(cursor);
-            cursor = cursor.add(Duration(days: step));
+            cursor = cursor.justDay(dayOffset: step);
           }
           dates.add(end);
 
           final balances = dates
-              .map((d) => widget.scope.watchBalance(date: d))
+              .map(
+                (d) => widget.scope.watchBalance(date: d.balanceBeforeBoundary),
+              )
               .toList();
 
           return Rx.combineLatest<double, List<_BalancePoint>>(

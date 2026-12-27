@@ -328,13 +328,13 @@ class HoldingService {
           COALESCE(t.quantity, 0) AS q,
           COALESCE(t.pricePerUnit, 0) AS p,
           ROW_NUMBER() OVER (
-            PARTITION BY t.accountID, t.securityID ORDER BY t.date, t.id
+            PARTITION BY t.accountID, t.securityID ORDER BY julianday(t.date), t.id
           ) AS rn
         FROM transactions t
         JOIN accounts a ON a.id = t.accountID
         WHERE t.type = 'N' AND t.securityID IS NOT NULL
           AND a.trackingMode = 'transactions'
-          AND t.date <= ?1
+          AND julianday(t.date) <= julianday(?1)
           AND t.intervalPeriod IS NULL
           AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
           $tradesAccountFilter
@@ -648,7 +648,10 @@ class HoldingService {
                     t.securityID.equals(securityId) &
                     _countsAsTrade(t),
               )
-              ..orderBy([(t) => OrderingTerm.asc(t.date)]))
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.date.julianday),
+                (t) => OrderingTerm.asc(t.id),
+              ]))
             .get();
 
     double qty = 0;

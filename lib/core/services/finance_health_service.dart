@@ -9,6 +9,7 @@ import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/debts/debt_service.dart';
 import 'package:monekin/core/database/services/net_worth/net_worth_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/date-utils/date_period_segments.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
@@ -359,7 +360,7 @@ class FinanceHealthService {
       AccountService.instance.getAccountsMoney(
         accountIds: filters.accountsIDs,
         trFilters: filters.copyWithNull(minDate: true),
-        date: maxDate,
+        date: maxDate.balanceBeforeBoundary,
       ),
       TransactionService.instance
           .getTransactionsValueBalance(
@@ -407,7 +408,7 @@ class FinanceHealthService {
   /// Outstanding debt over gross assets, or null while the user does not track
   /// any debt nor asset
   Stream<double?> getDebtToAssetRatio({required TransactionFilterSet filters}) {
-    final date = filters.maxDate ?? DateTime.now();
+    final date = filters.maxDate?.balanceBeforeBoundary ?? DateTime.now();
 
     return Rx.combineLatest4(
       NetWorthService.instance.getGrossAssetsAtDate(date, trFilters: filters),

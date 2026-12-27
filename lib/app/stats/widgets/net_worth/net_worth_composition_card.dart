@@ -23,7 +23,7 @@ class NetWorthCompositionCard extends StatelessWidget {
   final DatePeriodState dateRangeService;
 
   Future<_NetWorthCompositionData> _loadCompositionData() async {
-    final date = dateRangeService.endDate ?? DateTime.now();
+    final date = dateRangeService.closingBalanceDate ?? DateTime.now();
     final preferredCurrency = await CurrencyService.instance
         .ensureAndGetPreferredCurrency()
         .first;

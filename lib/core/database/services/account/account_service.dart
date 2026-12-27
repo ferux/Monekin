@@ -289,9 +289,8 @@ class AccountService {
       AS $columnName ON $accountTableName.currencyId = $columnName.currencyCode
     ''';
 
-  DateTime _endOfToday() => DateTime.now()
-      .justDay(dayOffset: 1)
-      .subtract(const Duration(milliseconds: 1));
+  DateTime _endOfToday() =>
+      DateTime.now().justDay(dayOffset: 1).balanceBeforeBoundary;
 
   /// The **cash** side of an account at [date] (defaults to now): its opening
   /// balance plus its ledger, with portfolio snapshots taking over from the
@@ -621,8 +620,8 @@ class AccountService {
   /// If the starting balance is zero (or numerically near zero), returns `0.0`
   /// when the ending balance is also near zero, otherwise `double.nan`.
   ///
-  /// If [endDate] is null it defaults to now. If [startDate] is null it defaults
-  /// to the earliest opening date among [accounts].
+  /// The period includes [startDate] and excludes [endDate]. Without dates,
+  /// compare the earliest opening balance with the end of today.
   ///
   /// [trFilters] is applied except [TransactionFilterSet.accountsIDs], which is
   /// overwritten from [accounts].
@@ -635,8 +634,9 @@ class AccountService {
   }) {
     if (accounts.isEmpty) return Stream.value(0);
 
-    endDate ??= DateTime.now().justDay(dayOffset: 1);
-    startDate ??= accounts.map((e) => e.date).min;
+    final opening =
+        startDate?.balanceBeforeBoundary ?? accounts.map((e) => e.date).min;
+    final closing = endDate?.balanceBeforeBoundary ?? _endOfToday();
 
     final Iterable<String> accountIds = accounts.map((e) => e.id);
 
@@ -646,14 +646,14 @@ class AccountService {
 
     final accountsBalanceStartPeriod = getAccountsMoney(
       accountIds: accountIds,
-      date: startDate,
+      date: opening,
       trFilters: overwrittenFilters,
       convertToPreferredCurrency: convertToPreferredCurrency,
     );
 
     final accountsBalanceEndPeriod = getAccountsMoney(
       accountIds: accountIds,
-      date: endDate,
+      date: closing,
       trFilters: overwrittenFilters,
       convertToPreferredCurrency: convertToPreferredCurrency,
     );

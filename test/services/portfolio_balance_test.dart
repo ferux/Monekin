@@ -10,6 +10,8 @@ import 'package:monekin/core/database/services/user-setting/user_setting_service
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/models/date-utils/date_period.dart';
+import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
@@ -30,13 +32,14 @@ void main() {
     String id, {
     String code = 'USD',
     double initial = 0,
+    AccountTrackingMode tracking = AccountTrackingMode.holdings,
   }) async {
     await accounts.insertAccount(
       AccountInDB(
         id: id,
         name: id,
         type: AccountType.investment,
-        trackingMode: AccountTrackingMode.holdings,
+        trackingMode: tracking,
         date: opening,
         iniValue: initial,
         isSaving: false,
@@ -92,6 +95,183 @@ void main() {
       );
     },
   );
+
+  test(
+    'period balances match the half-open ledger at both midnights',
+    () async {
+      final account = await open('monthly', initial: 100);
+      final income = (await CategoryService.instance.getMainCategories().first)
+          .firstWhere((c) => c.type.isIncome);
+      final period = DatePeriodState(
+        datePeriod: DatePeriod.customRange(DateTime(2027), DateTime(2027, 2)),
+      );
+      for (final (date, amount) in [
+        (period.startDate!, 20.0),
+        (period.endDate!, 30.0),
+      ]) {
+        await TransactionService.instance.insertTransaction(
+          TransactionInDB(
+            id: 'monthly-$amount',
+            accountID: account.id,
+            type: TransactionType.income,
+            date: date,
+            value: amount,
+            categoryID: income.id,
+            isHidden: false,
+          ),
+        );
+      }
+
+      await checkBalances(account, period.openingBalanceDate!, 100);
+      await checkBalances(account, period.closingBalanceDate!, 120);
+      await checkBalances(account, period.endDate!, 150);
+      final change = await accounts
+          .getAccountsBalanceRelativeChange(
+            accounts: [account],
+            startDate: period.startDate,
+            endDate: period.endDate,
+            convertToPreferredCurrency: false,
+          )
+          .first;
+      expect(change, closeTo(0.2, 1e-8));
+    },
+  );
+
+  test(
+    'cash and positions follow trade instants across offsets in both replays',
+    () async {
+      final account = await open(
+        'trades',
+        initial: 100,
+        tracking: AccountTrackingMode.transactions,
+      );
+      await SecurityService.instance.insertSecurity(
+        const SecurityInDB(
+          id: 'stock',
+          name: 'Stock',
+          type: SecurityType.stock,
+          currencyId: 'USD',
+          currentPrice: 10,
+        ),
+      );
+      // The local time of the sale sorts before the purchase.
+      await db.customStatement("""
+      INSERT INTO transactions(id, accountID, date, type, value, securityID, quantity, pricePerUnit)
+      VALUES ('buy', 'trades', '2026-12-01T15:00:00.000 +06:00', 'N', -50, 'stock', 5, 10),
+             ('sell', 'trades', '2026-12-01T12:30:00.000 +03:00', 'N', 20, 'stock', -2, 10)
+    """);
+      db.markTablesUpdated([db.transactions]);
+
+      expect(
+        await accounts.getAccountCash(account: account, date: instant).first,
+        50,
+      );
+      await checkBalances(account, instant, 100);
+      final afterSale = instant.add(const Duration(minutes: 30));
+      await checkBalances(account, afterSale, 100);
+      final values = await holdings.getHoldingValuationsAtDate(afterSale, [
+        account.id,
+      ]).first;
+      expect(values.single.market, 30);
+      await holdings.recomputeHolding(
+        accountId: account.id,
+        securityId: 'stock',
+      );
+      expect(
+        (await holdings.getHolding(account.id, 'stock').first)!.quantity,
+        3,
+      );
+    },
+  );
+
+  test(
+    'a rejected currency rename leaves the account and its rates intact',
+    () async {
+      final local = Currency(
+        code: 'LCL',
+        name: 'Local',
+        symbol: 'L',
+        isDefault: false,
+      );
+      await currencies.insertCurrency(local);
+      final account = await open('locked-code', code: local.code);
+      await holdings.saveAccountSnapshot(
+        accountId: account.id,
+        date: instant,
+        cash: 10,
+        positions: [],
+      );
+      final rate = ExchangeRateInDB(
+        id: 'local-rate',
+        currencyCode: local.code,
+        date: opening,
+        exchangeRate: 1.0,
+      );
+      await db.into(db.exchangeRates).insert(rate);
+
+      expect(
+        await currencies.saveCurrencyAndRates(
+          code: local.code,
+          currency: local.copyWith(code: 'ALT'),
+          removedIds: [rate.id],
+          rates: [],
+        ),
+        isFalse,
+      );
+      expect(
+        (await accounts.getAccountById(account.id).first)!.currencyId,
+        local.code,
+      );
+      expect(
+        (await db.select(db.exchangeRates).get()).map((r) => r.id),
+        contains(rate.id),
+      );
+      expect(
+        await currencies.updateCurrency(
+          local.code,
+          local.copyWith(decimalPlaces: 0),
+        ),
+        0,
+      );
+      expect(
+        await currencies.updateCurrency(
+          local.code,
+          local.copyWith(symbol: 'Ł'),
+        ),
+        1,
+      );
+    },
+  );
+
+  test('an unused custom currency can be renamed with a new rate', () async {
+    final custom = Currency(
+      code: 'LOC',
+      name: 'Local',
+      symbol: 'L',
+      isDefault: false,
+    );
+    await currencies.insertCurrency(custom);
+    final rate = ExchangeRateInDB(
+      id: 'rename-rate',
+      currencyCode: custom.code,
+      date: opening,
+      exchangeRate: 1.5,
+    );
+
+    expect(
+      await currencies.saveCurrencyAndRates(
+        code: custom.code,
+        currency: custom.copyWith(code: 'ALT'),
+        removedIds: [],
+        rates: [rate],
+      ),
+      isTrue,
+    );
+    final saved = await (db.select(
+      db.exchangeRates,
+    )..where((row) => row.id.equals(rate.id))).getSingle();
+    expect(saved.currencyCode, 'ALT');
+  });
 
   test('snapshot cash includes the boundary posting once and date filters remain half-open', () async {
     final account = await open('boundary');
@@ -243,6 +423,10 @@ void main() {
 
     // Reproduce a legacy file whose account was edited before currency locking.
     await db.update(db.accounts).replace(account.copyWith(currencyId: 'USD'));
+    expect(
+      await currencies.updateCurrency('BTC', btc.copyWith(decimalPlaces: 2)),
+      0,
+    );
     final changed = (await accounts.getAccountById(account.id).first)!;
     await expectLater(
       holdings.refreshPortfolio(
