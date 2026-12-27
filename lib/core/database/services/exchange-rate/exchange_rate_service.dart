@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/models/exchange-rate/exchange_rate.dart';
 import 'package:rxdart/rxdart.dart';
 
@@ -151,7 +152,7 @@ class ExchangeRateService {
     return db.getExchangeRates(
       predicate: (e, currency) =>
           e.currencyCode.equals(currencyCode) &
-          e.date.isSmallerOrEqualValue(date.toIso8601String()),
+          e.date.isSmallerOrEqualValue(const DateTypeConverter().toSql(date)),
       limit: 1,
     );
   }

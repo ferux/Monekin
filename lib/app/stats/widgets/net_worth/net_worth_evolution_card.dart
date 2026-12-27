@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/stats/utils/common_axis_titles.dart';
@@ -27,23 +25,8 @@ class NetWorthEvolutionCard extends StatelessWidget {
     final now = DateTime.now();
     final endDate = dateRangeService.endDate ?? now;
     final startDate =
-        dateRangeService.startDate ??
-        endDate.subtract(const Duration(days: 30));
-    final days = max(1, endDate.difference(startDate).inDays);
-    final step = (days / 100).ceil();
-
-    final points = <DateTime>[];
-    for (
-      var current = startDate;
-      current.isBefore(endDate);
-      current = current.add(Duration(days: step))
-    ) {
-      points.add(current);
-    }
-    if (points.isEmpty || points.last.isBefore(endDate)) {
-      points.add(endDate);
-    }
-
+        dateRangeService.startDate ?? endDate.justDay(dayOffset: -30);
+    final points = startDate.balanceDatesUntil(endDate);
     final cutoffs = points.map((point) => point.balanceBeforeBoundary);
     final assetFutures = cutoffs.map(_getTotalAssets).toList();
     final debtsFutures = cutoffs.map(_getDebtsTotal).toList();

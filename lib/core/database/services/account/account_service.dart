@@ -7,6 +7,7 @@ import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -458,7 +459,8 @@ class AccountService {
           },
           variables: [
             Variable.withDateTime(date),
-            if (convertToPreferredCurrency) Variable.withDateTime(date),
+            if (convertToPreferredCurrency)
+              Variable.withString(const DateTypeConverter().toSql(date)),
             if (accountIds != null)
               for (final id in accountIds) Variable.withString(id),
           ],
@@ -561,7 +563,8 @@ class AccountService {
           },
           variables: [
             Variable.withDateTime(date),
-            if (convertToPreferredCurrency) Variable.withDateTime(date),
+            if (convertToPreferredCurrency)
+              Variable.withString(const DateTypeConverter().toSql(date)),
             if (accountIds != null)
               for (final id in accountIds) Variable.withString(id),
           ],

@@ -188,28 +188,20 @@ class _FundEvolutionLineChartState extends State<FundEvolutionLineChart> {
   Stream<List<TimeSeriesLabeledPoint>> _buildEvolutionData(
     DateTimeRange timeRange,
   ) {
-    final dates = <DateTime>[];
+    final dates = timeRange.start.balanceDatesUntil(timeRange.end);
     final labels = <String>[];
     final balances = <Stream<double>>[];
 
-    DateTime currentDay = timeRange.start.justDay();
-    final dayRange = (timeRange.duration.inDays / 100).ceil().clamp(1, 3650);
-
-    while (true) {
-      dates.add(currentDay);
-      labels.add(getMMMdDateFormatBasedOnYear(currentDay).text);
+    for (final day in dates) {
+      labels.add(getMMMdDateFormatBasedOnYear(day).text);
 
       balances.add(
         AccountService.instance.getAccountsMoney(
           accountIds: widget.accountsIds,
           trFilters: widget.filters,
-          date: currentDay.balanceBeforeBoundary,
+          date: day.balanceBeforeBoundary,
         ),
       );
-
-      if (currentDay == timeRange.end) break;
-      final next = currentDay.justDay(dayOffset: dayRange);
-      currentDay = next.isBefore(timeRange.end) ? next : timeRange.end;
     }
 
     return Rx.combineLatest<double, List<TimeSeriesLabeledPoint>>(

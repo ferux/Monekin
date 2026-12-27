@@ -6,6 +6,7 @@ import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
+import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -461,7 +462,7 @@ class TransactionService {
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
   }) {
-    final exchangeDate = exchDate ?? DateTime.now();
+    final rateDay = const DateTypeConverter().toSql(exchDate ?? DateTime.now());
 
     final predicate = filters
         .copyWith(transactionTypes: [TransactionType.investment])
@@ -472,7 +473,7 @@ class TransactionService {
         );
 
     return db
-        .countTransactions(predicate: predicate, date: exchangeDate)
+        .countTransactions(predicate: predicate, rateDay: rateDay)
         .watchSingle()
         .map(
           (res) =>
@@ -488,7 +489,7 @@ class TransactionService {
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
   }) {
-    final exchangeDate = exchDate ?? DateTime.now();
+    final rateDay = const DateTypeConverter().toSql(exchDate ?? DateTime.now());
 
     if (predicate.transactionTypes == null ||
         predicate.transactionTypes!
@@ -522,7 +523,7 @@ class TransactionService {
                       onlyPosted: onlyPosted,
                       includeMaxDate: includeMaxDate,
                     ),
-                date: exchangeDate,
+                rateDay: rateDay,
               )
               .watchSingle(),
 
@@ -538,7 +539,7 @@ class TransactionService {
                       onlyPosted: onlyPosted,
                       includeMaxDate: includeMaxDate,
                     ),
-                date: exchangeDate,
+                rateDay: rateDay,
               )
               .watchSingle(),
 
@@ -569,7 +570,7 @@ class TransactionService {
                               ),
                           ],
                     ),
-                date: exchangeDate,
+                rateDay: rateDay,
               )
               .watchSingle(),
         ],
@@ -593,7 +594,7 @@ class TransactionService {
             onlyPosted: onlyPosted,
             includeMaxDate: includeMaxDate,
           ),
-          date: exchangeDate,
+          rateDay: rateDay,
         )
         .watchSingle()
         .map(

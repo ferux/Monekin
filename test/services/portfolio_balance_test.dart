@@ -7,6 +7,7 @@ import 'package:monekin/core/database/services/category/category_service.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -71,6 +72,82 @@ void main() {
       expected,
     );
   }
+
+  test('balance charts stay at local midnight through both clock changes', () {
+    for (final start in [DateTime(2026, 3, 7), DateTime(2026, 10, 31)]) {
+      final end = DateTime(start.year, start.month, start.day + 3);
+      expect(start.balanceDatesUntil(end), [
+        for (var i = 0; i <= 3; i++)
+          DateTime(start.year, start.month, start.day + i),
+      ]);
+    }
+  });
+
+  test('closing balances use one calendar day for cash, snapshots and both transfer legs', () async {
+    final from = await open('fx-debit', code: 'GBP', initial: 100);
+    final to = await open('fx-credit', code: 'CAD', initial: 10);
+    final cutoff = DateTime(2027, 2).balanceBeforeBoundary;
+    for (final (code, rate) in [('GBP', 1.5), ('CAD', 0.5)]) {
+      for (final offset in [0, 1]) {
+        await db
+            .into(db.exchangeRates)
+            .insert(
+              ExchangeRateInDB(
+                id: 'fx-$code-$offset',
+                currencyCode: code,
+                date: DateTime(2027, 1, 31 + offset),
+                exchangeRate: rate + offset,
+              ),
+            );
+      }
+    }
+    await holdings.saveAccountSnapshot(
+      accountId: to.id,
+      date: DateTime(2027, 1, 30),
+      cash: 20,
+      positions: [],
+    );
+    await TransactionService.instance.insertTransaction(
+      TransactionInDB(
+        id: 'fx-transfer',
+        type: TransactionType.transfer,
+        accountID: from.id,
+        receivingAccountID: to.id,
+        date: DateTime(2027, 1, 31, 12),
+        value: 100,
+        valueInDestiny: 300,
+        isHidden: false,
+      ),
+    );
+
+    for (final (account, expected) in [(from, 0), (to, 160)]) {
+      expect(
+        await accounts
+            .getAccountMoney(
+              account: account,
+              date: cutoff,
+              convertToPreferredCurrency: true,
+            )
+            .first,
+        expected,
+      );
+      expect(
+        await accounts
+            .getAccountsMoney(accountIds: [account.id], date: cutoff)
+            .first,
+        expected,
+      );
+    }
+    expect(
+      await accounts
+          .getAccountsMoney(
+            accountIds: [from.id, to.id],
+            date: DateTime(2027, 2),
+          )
+          .first,
+      480,
+    );
+  });
 
   test(
     'single and aggregate balances compare instants across UTC offsets',
