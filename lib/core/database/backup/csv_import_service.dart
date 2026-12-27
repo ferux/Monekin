@@ -43,6 +43,10 @@ class _AccountRequirements {
   }
 }
 
+class CsvMissingTransferCredit implements Exception {
+  const CsvMissingTransferCredit();
+}
+
 class CsvAccountMappingRequired implements Exception {
   const CsvAccountMappingRequired();
 }
@@ -72,6 +76,7 @@ class CsvImportPreview {
     required this.sample,
     required this.newAccountNames,
     required this.discardedTransfers,
+    required this.missingTransferCredits,
     required this.accountChoices,
     required this.transferAccounts,
     required this.requiresAccountMapping,
@@ -81,6 +86,9 @@ class CsvImportPreview {
   /// Number of transactions that will be inserted
   final int total;
 
+  bool get canImport =>
+      total > 0 && !requiresAccountMapping && missingTransferCredits == 0;
+
   /// The first transactions, ready to be displayed like the ones of the app
   final List<MoneyTransaction> sample;
 
@@ -88,6 +96,7 @@ class CsvImportPreview {
 
   /// Transfers whose origin and destination end up in the same account
   final int discardedTransfers;
+  final int missingTransferCredits;
 
   final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
   final Set<CsvAccountReference> transferAccounts;
@@ -101,6 +110,7 @@ class _ImportPlan {
     required this.tagLinks,
     required this.newAccounts,
     required this.discardedTransfers,
+    required this.missingTransferCredits,
     required this.accountsById,
     required this.categoriesById,
     required this.tagsById,
@@ -117,6 +127,7 @@ class _ImportPlan {
 
   final List<AccountInDB> newAccounts;
   final int discardedTransfers;
+  final int missingTransferCredits;
 
   final Map<String, AccountInDB> accountsById;
   final Map<String, Category> categoriesById;
@@ -374,6 +385,7 @@ class CsvImportService {
     };
 
     var discardedTransfers = 0;
+    var missingTransferCredits = 0;
     final paymentChoices = <CsvAccountReference, List<AccountInDB>>{};
     final paymentAccounts = <CsvAccountReference, AccountInDB?>{};
 
@@ -434,11 +446,13 @@ class CsvImportService {
           continue;
         }
 
-        // Some formats identify the currencies only through the mapped accounts.
         credit = tr.valueInDestiny;
-        if (receivingAccount.currencyId != account.currencyId) {
-          credit ??= tr.amount;
+        final sameCurrency = receivingAccount.currencyId == account.currencyId;
+        if (!sameCurrency && credit == null) {
+          missingTransferCredits++;
+          continue;
         }
+        if (sameCurrency && credit == tr.amount) credit = null;
       }
       if (account == null) continue;
 
@@ -485,6 +499,7 @@ class CsvImportService {
       tagLinks: tagLinks,
       newAccounts: newAccounts.values.toList(),
       discardedTransfers: discardedTransfers,
+      missingTransferCredits: missingTransferCredits,
       accountsById: {
         ...accountsById,
         for (final account in newAccounts.values) account.id: account,
@@ -561,6 +576,7 @@ class CsvImportService {
           .toList(),
       newAccountNames: plan.newAccounts.map((e) => e.name).toList(),
       discardedTransfers: plan.discardedTransfers,
+      missingTransferCredits: plan.missingTransferCredits,
       accountChoices: plan.accountChoices,
       transferAccounts: plan.transferAccounts,
       requiresAccountMapping: plan.requiresAccountMapping,
@@ -588,6 +604,9 @@ class CsvImportService {
         preferredCurrencyCode,
       );
       if (plan.requiresAccountMapping) throw const CsvAccountMappingRequired();
+      if (plan.missingTransferCredits > 0) {
+        throw const CsvMissingTransferCredit();
+      }
 
       await db.batch((batch) {
         batch.insertAll(db.accounts, plan.newAccounts);

@@ -118,7 +118,7 @@ void main() {
       expect(transfer.accountName, 'Bank');
       expect(transfer.receivingAccountName, 'Cash');
       expect(transfer.amount, 100);
-      expect(transfer.valueInDestiny, isNull);
+      expect(transfer.valueInDestiny, 100);
     });
 
     test('keeps the received amount when the legs differ', () {

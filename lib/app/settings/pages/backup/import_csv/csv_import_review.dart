@@ -185,6 +185,15 @@ class CsvImportReview extends StatelessWidget {
                     ),
                   const SizedBox(height: 8),
                 ],
+                if (preview.missingTransferCredits > 0) ...[
+                  InlineInfoCard(
+                    text: translations.ferux_accounts.csv_missing_credit(
+                      count: preview.missingTransferCredits,
+                    ),
+                    mode: InlineInfoCardMode.warn,
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 if (preview.newAccountNames.isNotEmpty) ...[
                   InlineInfoCard(
                     text: t.accounts_to_create(

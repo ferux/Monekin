@@ -492,6 +492,64 @@ void main() {
     },
   );
 
+  for (final currencyColumn in [true, false]) {
+    test(
+      'an absent credit blocks the whole cross-currency file (currency column: $currencyColumn)',
+      () async {
+        await db.into(db.currencies).insert(_usd);
+        await db.into(db.currencies).insert(_eur);
+        await addAccount('Dollars');
+        await addAccount('Euros', currency: 'EUR');
+        final currency = currencyColumn ? ',USD' : '';
+        final rows = await parseFile(
+          'generic',
+          'Amount,Date,Account${currencyColumn ? ',Currency' : ''},To Account\n'
+              '-12,2026-12-01,Spending$currency,\n'
+              '-100,2026-12-01,Dollars$currency,Euros',
+        );
+        expect(rows, hasLength(2));
+        final preview = await service.getPreview(rows, defaults);
+        expect(preview.missingTransferCredits, 1);
+        expect(preview.canImport, isFalse);
+        expect(preview.sample.single.value, -12);
+        await expectLater(
+          service.importTransactions(rows, defaults),
+          throwsA(isA<CsvMissingTransferCredit>()),
+        );
+        expect(await db.select(db.transactions).get(), isEmpty);
+        expect(await db.select(db.accounts).get(), hasLength(2));
+      },
+    );
+  }
+
+  test(
+    'a one-row same-currency transfer is rechecked when importing',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      await db.into(db.currencies).insert(_eur);
+      await addAccount('Dollars');
+      final bank = await addAccount('Bank');
+      final rows = await parseFile(
+        'generic',
+        'Amount,Date,Account,Currency,To Account\n-100,2026-12-01,Dollars,USD,Bank',
+      );
+      expect((await service.getPreview(rows, defaults)).canImport, isTrue);
+      await db.update(db.accounts).replace(bank.copyWith(currencyId: 'EUR'));
+      await expectLater(
+        service.importTransactions(rows, defaults),
+        throwsA(isA<CsvMissingTransferCredit>()),
+      );
+
+      await db.update(db.accounts).replace(bank);
+      expect(await service.importTransactions(rows, defaults), 1);
+      final transfer = await db.select(db.transactions).getSingle();
+      expect(
+        (transfer.value, transfer.receivingAccountID, transfer.valueInDestiny),
+        (100, bank.id, null),
+      );
+    },
+  );
+
   test('imports a transfer as a single transaction without category', () async {
     await service.importTransactions([
       ParsedCsvTransaction(
