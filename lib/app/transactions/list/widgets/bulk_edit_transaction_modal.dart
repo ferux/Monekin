@@ -58,6 +58,14 @@ class BulkEditTransactionModal extends StatelessWidget {
               text: t.transaction.list.bulk_edit.categories,
               iconData: Icons.category_rounded,
               onTap: () {
+                if (transactionsToEdit.any((row) => !row.isIncomeOrExpense)) {
+                  RouteUtils.popRoute();
+                  MonekinSnackbar.error(
+                    SnackbarParams(t.transaction.list.category_unavailable),
+                  );
+                  return;
+                }
+
                 showCategoryPickerModal(
                   context,
                   modal: CategoryPicker(

@@ -13,11 +13,11 @@ SnackbarParams transactionWriteError(
       action: t.transaction.next_payments.accept_today,
     ),
     MissingTransactionException() => t.transaction.list.transaction_missing,
+    InvalidTransactionCategoryException() =>
+      t.transaction.list.category_unavailable,
     SavingsAccountException() => t.ferux_links.savings_transfer_only,
     LinkedRecurrenceException() => t.ferux_links.unlink_before_repeat,
-    _ => fallback,
+    _ => fallback ?? t.transaction.list.write_failed,
   };
-  return message == null
-      ? SnackbarParams.fromError(error)
-      : SnackbarParams(message);
+  return SnackbarParams(message);
 }

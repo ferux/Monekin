@@ -10,6 +10,7 @@ import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/account/account.dart';
+import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
@@ -124,6 +125,72 @@ void main() {
       expect((await service.getTransactionById('first').first)!.tags, isEmpty);
     },
   );
+
+  test('unknown write errors never expose SQL, amounts or notes', () {
+    final feedback = transactionWriteError(
+      t,
+      StateError(
+        'UPDATE transactions SET value = 756.43, notes = private-note-example',
+      ),
+    );
+    expect(feedback.title, t.transaction.list.write_failed);
+    expect(feedback.message, isNull);
+  });
+
+  for (final type in [TransactionType.transfer, TransactionType.investment]) {
+    test(
+      'a category edit involving $type rolls back the full selection',
+      () async {
+        final original = expense();
+        await service.insertTransaction(original);
+        if (type.isTransfer) {
+          final wallet = await db.select(db.accounts).getSingle();
+          await db
+              .into(db.accounts)
+              .insert(
+                wallet.copyWith(id: 'eur', name: 'Euro', currencyId: 'EUR'),
+              );
+        } else {
+          await db
+              .into(db.securities)
+              .insert(
+                const SecurityInDB(
+                  id: 'security',
+                  name: 'Security',
+                  type: SecurityType.stock,
+                  currencyId: 'RUB',
+                ),
+              );
+        }
+        final other = TransactionInDB(
+          id: 'other',
+          accountID: original.accountID,
+          date: original.date,
+          isHidden: false,
+          type: type,
+          value: 10,
+          receivingAccountID: type.isTransfer ? 'eur' : null,
+          securityID: type.isInvestment ? 'security' : null,
+        );
+        await service.insertTransaction(other);
+        await expectLater(
+          service.updateTransactions([
+            original.copyWith(notes: const Value('changed')),
+            other.copyWith(categoryID: Value(original.categoryID)),
+          ]),
+          throwsA(
+            isA<InvalidTransactionCategoryException>().having(
+              (error) => transactionWriteError(t, error).title,
+              'feedback',
+              t.transaction.list.category_unavailable,
+            ),
+          ),
+        );
+        final saved = await db.select(db.transactions).get();
+        expect(saved, unorderedEquals([original, other]));
+      },
+    );
+  }
 
   test('an exchange needs two valid amounts in different currencies', () {
     for (final amount in [null, 0.0, -1.0, double.infinity, double.nan]) {

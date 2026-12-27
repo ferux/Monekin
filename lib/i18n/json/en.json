@@ -717,6 +717,8 @@
       },
       "shown": "shown",
       "transaction_missing": "A transaction no longer exists. No changes were saved. Refresh the list and try again.",
+      "write_failed": "Couldn’t save the changes. Check the transactions and try again.",
+      "category_unavailable": "Only income and expenses can have categories. Remove transfers and investments from the selection and try again.",
       "future_trade": "This trade is scheduled for a future date. Wait until it’s due or choose “{{action}}” to record it today.",
       "BULK_EDIT": {
         "dates": "Edit dates",

@@ -45,6 +45,10 @@ class MissingTransactionException implements Exception {
   const MissingTransactionException();
 }
 
+class InvalidTransactionCategoryException implements Exception {
+  const InvalidTransactionCategoryException();
+}
+
 typedef _TradePosition = ({String accountId, String securityId});
 
 class TransactionService {
@@ -112,6 +116,10 @@ class TransactionService {
     return db.transaction(() async {
       final positions = <_TradePosition>{};
       for (final row in transactions) {
+        if (row.categoryID != null && !row.type.isIncomeOrExpense) {
+          throw const InvalidTransactionCategoryException();
+        }
+
         final updated = await _writeTransaction(
           row,
           isEdit: true,
