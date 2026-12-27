@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/settings/widgets/purchase_rate_selector.dart';
@@ -6,6 +8,7 @@ import 'package:monekin/app/transactions/form/state/transaction_form_controller.
 import 'package:monekin/app/transactions/form/widgets/transaction_form_dual_leg_amount_section.dart';
 import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/private_mode_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
@@ -15,6 +18,8 @@ import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
+import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
+import 'package:monekin/i18n/generated/translations.g.dart';
 import 'package:provider/provider.dart';
 
 import '../../support/isolated_app_db.dart';
@@ -22,6 +27,81 @@ import 'transaction_groups_test.dart' show expense, showBody, tile;
 
 void main() {
   useIsolatedAppDatabase();
+
+  testWidgets(
+    'a notes edit preserves both transfer amounts after a precision change',
+    (tester) async {
+      final db = AppDB.instance;
+      final service = TransactionService.instance;
+      final wallet = expense('Wallet', 1).account;
+      final form = (await tester.runAsync(() async {
+        for (final code in ['SRC', 'DST']) {
+          await db
+              .into(db.currencies)
+              .insert(
+                Currency(
+                  code: code,
+                  symbol: code,
+                  name: code,
+                  decimalPlaces: 2,
+                ),
+              );
+          await db
+              .into(db.accounts)
+              .insert(wallet.copyWith(id: code, name: code, currencyId: code));
+        }
+        await service.insertTransaction(
+          TransactionInDB(
+            id: 'precise',
+            type: TransactionType.transfer,
+            date: DateTime(2026, 1),
+            accountID: 'SRC',
+            receivingAccountID: 'DST',
+            value: 10.25,
+            valueInDestiny: 9.75,
+            isHidden: false,
+          ),
+        );
+        await db.customStatement(
+          "UPDATE currencies SET decimalPlaces = 0 WHERE code IN ('SRC', 'DST')",
+        );
+        final saved = (await service.getTransactionById('precise').first)!;
+        expect(saved.receivingAccount!.currency.decimalPlaces, 0);
+        return TransactionFormController(transactionToEdit: saved)
+          ..initialize();
+      }))!;
+      addTearDown(form.dispose);
+
+      await tester.pumpWidget(
+        TranslationProvider(
+          child: MaterialApp(
+            navigatorKey: rootNavigatorKey,
+            scaffoldMessengerKey: snackbarKey,
+            home: const Scaffold(),
+          ),
+        ),
+      );
+      const key = ValueKey('edit-note');
+      unawaited(
+        rootNavigatorKey.currentState!.push<void>(
+          MaterialPageRoute(builder: (_) => const Scaffold(key: key)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byKey(key));
+      form.notesController.text = 'Paid';
+      await tester.runAsync(() => form.submitForm(context));
+      await tester.pumpAndSettle();
+
+      final updated = (await tester.runAsync(
+        () => service.getTransactionById('precise').first,
+      ))!;
+      expect(
+        (updated.notes, updated.value, updated.valueInDestiny),
+        ('Paid', 10.25, 9.75),
+      );
+    },
+  );
 
   test('only a change of receiving currency releases the pinned credit', () {
     final wallet = expense('Wallet', 1).account;
@@ -243,6 +323,8 @@ void main() {
       );
       expect(find.text('1 USD = 0.90 EUR'), findsOneWidget);
       form.toggleDualLegFlowDirection();
+      expect(form.transactionValue, 0);
+      form.applyTransferSourceAmount(100);
       form.applyTransferDestinationAmount(110, defaultDestinationAmount: 100);
       await tester.pumpAndSettle();
       expect(find.text('1 EUR = 1.10 USD'), findsOneWidget);

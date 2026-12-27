@@ -116,6 +116,39 @@ void main() {
 
   for (final reversed in [false, true]) {
     testWidgets(
+      'changing the source currency requires a new debit when reversed=$reversed',
+      (tester) async {
+        final bank = account('Bank');
+        final btc = currency.copyWith(code: 'BTC', decimalPlaces: 6);
+        final crypto = Account.fromDB(
+          bank.copyWith(id: 'Crypto', currencyId: 'BTC'),
+          btc,
+        );
+        controller
+          ..fromAccount = reversed ? bank : crypto
+          ..transferAccount = reversed ? crypto : bank;
+        if (reversed) controller.toggleDualLegFlowDirection();
+        controller.applyTransferSourceAmount(0.001234);
+        final setSource = reversed
+            ? controller.setTransferAccount
+            : controller.setFromAccount;
+        setSource(Account.fromDB(crypto.copyWith(id: 'OtherCrypto'), btc));
+        expect(controller.transactionValue, 0.001234);
+        setSource(account('OtherBank'));
+        expect(controller.transactionValue, 0);
+
+        // The submit path also validates values supplied without a keypad.
+        controller.applyTransferSourceAmount(0.001234);
+        await pumpForm(tester, const SizedBox.shrink());
+        await controller.submitForm(formKey.currentContext!);
+        await tester.pumpAndSettle();
+        expect(find.text(t.transaction.form.validators.zero), findsOneWidget);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
       'same-account transfers cannot be saved when reversed=$reversed',
       (tester) async {
         controller
