@@ -89,6 +89,10 @@ class _AccountFormPageState extends State<AccountFormPage> {
   Currency? _userPrCurrency;
 
   Account? _accountToEdit;
+  late final Stream<bool>? _currencyLock =
+      widget.account?.type == AccountType.investment
+      ? AccountService.instance.hasSnapshots(widget.account!.id).watchSingle()
+      : null;
 
   DateTime _openingDate = DateTime.now();
   DateTime? _closeDate;
@@ -101,6 +105,8 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
     try {
       if (await _saveAccount() && mounted) RouteUtils.popRoute();
+    } on SnapshotCurrencyLocked {
+      MonekinSnackbar.error(SnackbarParams(t.ferux_portfolio.currency_locked));
     } on AccountNameConflict {
       MonekinSnackbar.error(
         SnackbarParams.fromError(t.account.form.already_exists),
@@ -545,13 +551,18 @@ class _AccountFormPageState extends State<AccountFormPage> {
                     );
                   } else if (_currency != null) {
                     add(
-                      CurrencyFormField(
-                        currency: _currency,
-                        onCurrencySelected: (newCurrency) {
-                          setState(() {
-                            _currency = newCurrency;
-                          });
-                        },
+                      StreamBuilder<bool>(
+                        stream: _currencyLock,
+                        initialData: _currencyLock != null,
+                        builder: (context, snapshots) => CurrencyFormField(
+                          currency: _currency,
+                          lockedReason: snapshots.data == false
+                              ? null
+                              : t.ferux_portfolio.currency_locked,
+                          onCurrencySelected: (newCurrency) {
+                            setState(() => _currency = newCurrency);
+                          },
+                        ),
                       ),
                     );
                   }

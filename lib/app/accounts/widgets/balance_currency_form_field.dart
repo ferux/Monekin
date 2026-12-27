@@ -82,8 +82,10 @@ class CurrencyFormField extends StatelessWidget {
     required this.onCurrencySelected,
     this.currency,
     this.border,
+    this.lockedReason,
   });
 
+  final String? lockedReason;
   final void Function(Currency) onCurrencySelected;
   final Currency? currency;
 
@@ -95,21 +97,27 @@ class CurrencyFormField extends StatelessWidget {
 
     return ReadOnlyTextFormField(
       displayValue: currency != null ? currency!.name : t.general.unspecified,
-      onTap: () {
-        if (currency == null) return;
+      onTap: lockedReason != null
+          ? null
+          : () {
+              if (currency == null) return;
 
-        showCurrencySelectorModal(
-          context,
-          CurrencySelectorModal(
-            preselectedCurrency: currency!,
-            onCurrencySelected: onCurrencySelected,
-          ),
-        );
-      },
+              showCurrencySelectorModal(
+                context,
+                CurrencySelectorModal(
+                  preselectedCurrency: currency!,
+                  onCurrencySelected: onCurrencySelected,
+                ),
+              );
+            },
       decoration: InputDecoration(
         labelText: t.currencies.currency,
 
-        suffixIcon: const Icon(Icons.arrow_drop_down),
+        helperText: lockedReason,
+        helperMaxLines: 4,
+        suffixIcon: Icon(
+          lockedReason == null ? Icons.arrow_drop_down : Icons.lock_outline,
+        ),
         prefixIcon: currency != null
             ? Container(
                 margin: const EdgeInsets.all(10),

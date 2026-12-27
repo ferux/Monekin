@@ -4,7 +4,6 @@ import 'package:drift/drift.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:monekin/core/database/app_db.dart';
-import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/utils/logger.dart';
@@ -21,15 +20,28 @@ class CurrencyService {
   }
 
   Future<int> deleteCurrency(String currencyCode) {
-    return db.transaction(() async {
-      final deleted = await (db.delete(
-        db.currencies,
-      )..where((row) => row.code.equals(currencyCode))).go();
-
-      await deleteOrphanedFeruxData(db);
-
-      return deleted;
-    });
+    // Guard the delete itself: the upstream foreign keys cascade through
+    // accounts and securities into transactions and historical positions.
+    return db.customUpdate(
+      '''
+      DELETE FROM currencies WHERE code = ?1 AND isDefault = 0
+        AND NOT EXISTS (SELECT 1 FROM accounts WHERE currencyId = ?1)
+        AND NOT EXISTS (SELECT 1 FROM securities WHERE currencyId = ?1)
+        AND NOT EXISTS (SELECT 1 FROM assets WHERE currencyId = ?1)
+        AND NOT EXISTS (SELECT 1 FROM debts WHERE currencyId = ?1)
+        AND NOT EXISTS (SELECT 1 FROM ferux_transactions WHERE currency_code = ?1)
+        AND NOT EXISTS (SELECT 1 FROM ferux_snapshot_prices
+                        WHERE account_currency = ?1 OR security_currency = ?1)
+        AND NOT EXISTS (SELECT 1 FROM userSettings
+                        WHERE settingKey = ?2 AND settingValue = ?1)
+      ''',
+      variables: [
+        Variable.withString(currencyCode),
+        Variable.withString(SettingKey.preferredCurrency.name),
+      ],
+      updates: {db.currencies, db.exchangeRates},
+      updateKind: UpdateKind.delete,
+    );
   }
 
   Future<int> updateCurrency(String currencyCode, CurrencyInDB currency) {

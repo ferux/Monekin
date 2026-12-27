@@ -168,6 +168,7 @@ class TransactionFilterSet {
   )?
   toTransactionExpression({
     bool onlyPosted = false,
+    bool includeMaxDate = false,
     Iterable<Expression<bool>> Function(
       Transactions transaction,
       Accounts account,
@@ -232,7 +233,14 @@ class TransactionFilterSet {
             transaction.title.contains(searchValue!) |
             c.name.contains(searchValue!)),
       if (minDate != null) transaction.date.isBiggerOrEqualValue(minDate!),
-      if (maxDate != null) transaction.date.isSmallerThanValue(maxDate!),
+      // Balances include the snapshot instant. Date ranges end just before
+      // the next period starts.
+      if (maxDate != null)
+        includeMaxDate
+            ? transaction.date.julianday.isSmallerOrEqual(
+                Variable.withDateTime(maxDate!).julianday,
+              )
+            : transaction.date.isSmallerThanValue(maxDate!),
       if (accountsIDs != null && !includeReceivingAccountsInAccountFilters)
         transaction.accountID.isIn(accountsIDs!),
       if (accountsIDs != null && includeReceivingAccountsInAccountFilters)

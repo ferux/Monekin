@@ -787,29 +787,15 @@ class HoldingService {
     final valuations = db
         .customSelect(
           '''
-      SELECT p.* FROM ferux_snapshot_prices p
+      SELECT p.*, c.* FROM ferux_snapshot_prices p
       JOIN accountSnapshots s ON s.id = p.snapshot_id
+      LEFT JOIN currencies c ON c.code = p.account_currency
       WHERE s.accountID = ?
     ''',
           variables: [Variable.withString(accountId)],
-          readsFrom: {db.accountSnapshots},
+          readsFrom: {db.accountSnapshots, db.currencies},
         )
-        .watch()
-        .map(
-          (rows) => {
-            for (final row in rows)
-              (
-                row.read<String>('snapshot_id'),
-                row.read<String>('security_id'),
-              ): (
-                price: row.read<double>('price'),
-                rate: row.read<double>('rate'),
-                securityCurrency: row.read<String>('security_currency'),
-                accountCurrency: row.read<String>('account_currency'),
-                inferred: row.read<int>('currencies_inferred') == 1,
-              ),
-          },
-        );
+        .watch();
 
     return Rx.combineLatest3(
       headersStream,
@@ -818,8 +804,24 @@ class HoldingService {
       (
         List<AccountSnapshotInDB> headers,
         List<TypedResult> positionRows,
-        Map<(String, String), SnapshotPrice> prices,
+        List<QueryRow> quoteRows,
       ) {
+        final prices = <(String, String), SnapshotPrice>{};
+        final currencies = <String, CurrencyInDB>{};
+        for (final row in quoteRows) {
+          final id = row.read<String>('snapshot_id');
+          if (row.data['code'] != null) {
+            currencies.putIfAbsent(id, () => db.currencies.map(row.data));
+          }
+          prices[(id, row.read<String>('security_id'))] = (
+            price: row.read<double>('price'),
+            rate: row.read<double>('rate'),
+            securityCurrency: row.read<String>('security_currency'),
+            accountCurrency: row.read<String>('account_currency'),
+            inferred: row.read<int>('currencies_inferred') == 1,
+          );
+        }
+
         final bySnapshot = <String, List<SnapshotPosition>>{};
 
         for (final row in positionRows) {
@@ -838,6 +840,7 @@ class HoldingService {
             .map(
               (h) => AccountSnapshotWithPositions(
                 snapshot: h,
+                savedCurrency: currencies[h.id],
                 positions: bySnapshot[h.id] ?? [],
               ),
             )

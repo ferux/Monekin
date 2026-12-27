@@ -136,6 +136,8 @@ class _RefreshPricesState extends State<_RefreshPrices> {
       failure = t.missing(names: error.instruments.join(', '));
     } on PortfolioChanged {
       failure = t.changed;
+    } on SnapshotCurrencyMismatch {
+      failure = t.currency_mismatch;
     } catch (_) {
       failure = t.failed;
     } finally {

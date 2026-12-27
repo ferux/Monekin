@@ -386,10 +386,12 @@ class TransactionService {
     TransactionFilterSet filters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
+    bool includeMaxDate = false,
   }) {
     return _countTransactions(
       predicate: filters,
       onlyPosted: true,
+      includeMaxDate: includeMaxDate,
       convertToPreferredCurrency: convertToPreferredCurrency,
       exchDate: exchDate,
     ).map((event) => event.valueSum);
@@ -427,6 +429,7 @@ class TransactionService {
   Stream<TransactionQueryStatResult> _countTransactions({
     TransactionFilterSet predicate = const TransactionFilterSet(),
     bool onlyPosted = false,
+    bool includeMaxDate = false,
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
   }) {
@@ -460,7 +463,10 @@ class TransactionService {
                             TransactionType.investment,
                           ],
                     )
-                    .toTransactionExpression(onlyPosted: onlyPosted),
+                    .toTransactionExpression(
+                      onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
+                    ),
                 date: exchangeDate,
               )
               .watchSingle(),
@@ -473,7 +479,10 @@ class TransactionService {
                       transactionTypes: [TransactionType.transfer],
                       includeReceivingAccountsInAccountFilters: false,
                     )
-                    .toTransactionExpression(onlyPosted: onlyPosted),
+                    .toTransactionExpression(
+                      onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
+                    ),
                 date: exchangeDate,
               )
               .watchSingle(),
@@ -488,6 +497,7 @@ class TransactionService {
                     )
                     .toTransactionExpression(
                       onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
                       extraFilters:
                           (
                             transaction,
@@ -524,7 +534,10 @@ class TransactionService {
     // If we should not take into account transfers, we just return the normal sum
     return db
         .countTransactions(
-          predicate: predicate.toTransactionExpression(onlyPosted: onlyPosted),
+          predicate: predicate.toTransactionExpression(
+            onlyPosted: onlyPosted,
+            includeMaxDate: includeMaxDate,
+          ),
           date: exchangeDate,
         )
         .watchSingle()

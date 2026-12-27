@@ -16,6 +16,10 @@ import 'package:rxdart/rxdart.dart';
 
 enum AccountDataFilter { income, expense, balance }
 
+class SnapshotCurrencyLocked implements Exception {
+  const SnapshotCurrencyLocked();
+}
+
 class AccountService {
   static final _cardEndingPattern = RegExp(r'^[0-9]{4}$');
 
@@ -38,6 +42,14 @@ class AccountService {
     });
   }
 
+  Selectable<bool> hasSnapshots(String accountId) => db
+      .customSelect(
+        'SELECT EXISTS(SELECT 1 FROM accountSnapshots WHERE accountID = ?) AS hasSnapshots',
+        variables: [Variable.withString(accountId)],
+        readsFrom: {db.accountSnapshots},
+      )
+      .map((row) => row.read<bool>('hasSnapshots'));
+
   Future<bool> updateAccount(AccountInDB account) {
     return db.transaction(() async {
       final currentAccount = await (db.select(
@@ -45,6 +57,11 @@ class AccountService {
       )..where((row) => row.id.equals(account.id))).getSingleOrNull();
 
       if (currentAccount == null) return false;
+
+      if (currentAccount.currencyId != account.currencyId &&
+          await hasSnapshots(account.id).getSingle()) {
+        throw const SnapshotCurrencyLocked();
+      }
 
       if (currentAccount.name != account.name ||
           currentAccount.groupName != account.groupName) {
@@ -272,6 +289,10 @@ class AccountService {
       AS $columnName ON $accountTableName.currencyId = $columnName.currencyCode
     ''';
 
+  DateTime _endOfToday() => DateTime.now()
+      .justDay(dayOffset: 1)
+      .subtract(const Duration(milliseconds: 1));
+
   /// The **cash** side of an account at [date] (defaults to now): its opening
   /// balance plus its ledger, with portfolio snapshots taking over from the
   /// ledger where they exist (see [_getSnapshotCashAdjustment]).
@@ -287,7 +308,7 @@ class AccountService {
     TransactionFilterSet trFilters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = false,
   }) {
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final statusFiltered = trFilters.copyWith(
       status: TransactionStatus.getStatusThatCountsForStats(trFilters.status),
@@ -311,6 +332,7 @@ class AccountService {
 
     final ledgerTx = TransactionService.instance.getTransactionsValueBalance(
       filters: baseFilter,
+      includeMaxDate: true,
       convertToPreferredCurrency: convertToPreferredCurrency,
       exchDate: date,
     );
@@ -362,7 +384,7 @@ class AccountService {
     TransactionFilterSet trFilters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = false,
   }) {
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final cash = getAccountCash(
       account: account,
@@ -512,7 +534,7 @@ class AccountService {
       return Stream.value(0.0);
     }
 
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final hasAccountFilter = accountIds != null;
 
@@ -522,7 +544,7 @@ class AccountService {
           """
           SELECT COALESCE(
             SUM(
-              CASE WHEN accounts.date > ? THEN 0
+              CASE WHEN julianday(accounts.date) > julianday(?) THEN 0
               ELSE accounts.iniValue 
                 ${convertToPreferredCurrency ? ' * COALESCE(excRate.exchangeRate, 1)' : ''} 
               END
@@ -560,6 +582,7 @@ class AccountService {
 
     final allAccountsTransactionsBalance = TransactionService.instance
         .getTransactionsValueBalance(
+          includeMaxDate: true,
           filters: statusFiltered.copyWith(
             maxDate: date,
             accountsIDs: accountIds,

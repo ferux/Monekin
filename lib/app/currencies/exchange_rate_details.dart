@@ -297,7 +297,13 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
 
     if (confirmed == true) {
       try {
-        await CurrencyService.instance.deleteCurrency(_currency.code);
+        final deleted = await CurrencyService.instance.deleteCurrency(
+          _currency.code,
+        );
+        if (deleted == 0) {
+          MonekinSnackbar.error(SnackbarParams(t.ferux_fx.currency_in_use));
+          return;
+        }
 
         MonekinSnackbar.success(
           SnackbarParams(t.currencies.currency_form.delete_success),

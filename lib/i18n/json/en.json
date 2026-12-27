@@ -130,6 +130,7 @@
     "csv_preview_error": "Couldn't prepare the CSV preview"
   },
   "FERUX_FX": {
+    "currency_in_use": "This currency is still in use. Removing it would affect saved data or your preferred currency.",
     "effective_rate": "Effective rate",
     "received_amount": "Received",
     "rate_direction": "Exchange rate direction",
@@ -172,6 +173,8 @@
     "load_error": "Couldn’t load transactions. Try again."
   },
   "FERUX_PORTFOLIO": {
+    "currency_locked": "This account has snapshots. Create another account to use a different currency.",
+    "currency_mismatch": "The last snapshot uses another currency. Save a manual snapshot with the current cash balance before refreshing.",
     "edit_positions": "Edit positions",
     "refresh": "Refresh prices & save snapshot",
     "loading": "Refreshing prices…",

@@ -9,6 +9,10 @@ class PortfolioChanged implements Exception {
   const PortfolioChanged();
 }
 
+class SnapshotCurrencyMismatch implements Exception {
+  const SnapshotCurrencyMismatch();
+}
+
 extension PortfolioRefresh on HoldingService {
   /// Only public symbols leave the device. Fetch before opening the transaction.
   Future<void> refreshPortfolio(
@@ -59,6 +63,12 @@ extension PortfolioRefresh on HoldingService {
           !_unchanged(source, current) ||
           !date.isAfter(current.date)) {
         throw const PortfolioChanged();
+      }
+
+      // Older versions allowed changing the account currency under a snapshot.
+      final sourceCurrency = current.positions.first.valuation?.accountCurrency;
+      if (sourceCurrency != null && sourceCurrency != account.currencyId) {
+        throw const SnapshotCurrencyMismatch();
       }
 
       final prices = <String, SnapshotPrice>{};

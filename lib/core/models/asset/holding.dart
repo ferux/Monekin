@@ -65,10 +65,12 @@ typedef SnapshotPrice = ({
 class AccountSnapshotWithPositions {
   final AccountSnapshotInDB snapshot;
   final List<SnapshotPosition> positions;
+  final CurrencyInDB? savedCurrency;
 
   const AccountSnapshotWithPositions({
     required this.snapshot,
     required this.positions,
+    this.savedCurrency,
   });
 
   String get id => snapshot.id;
@@ -87,6 +89,7 @@ class AccountSnapshotWithPositions {
       positions.any((p) => p.valuation?.inferred == true);
 
   CurrencyInDB displayCurrency(CurrencyInDB current) {
+    if (savedCurrency case final currency?) return currency;
     final code = positions.firstOrNull?.valuation?.accountCurrency;
     if (code == null || code == current.code) return current;
 
