@@ -136,14 +136,25 @@ class CsvImportReview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final choice in preview.accountChoices.entries) ...[
-                  if (choice.value.isEmpty)
+                  if (preview.transferAccounts.contains(choice.key))
+                    InlineInfoCard(
+                      text: choice.value.isEmpty
+                          ? translations.ferux_accounts.csv_no_transfer_account(
+                              name: choice.key.name,
+                            )
+                          : translations.ferux_accounts.csv_transfer_account(
+                              name: choice.key.name,
+                            ),
+                      mode: InlineInfoCardMode.warn,
+                    )
+                  else if (choice.value.isEmpty)
                     InlineInfoCard(
                       text: translations.ferux_accounts.csv_name_conflict(
                         name: choice.key.name,
                       ),
                       mode: InlineInfoCardMode.warn,
-                    )
-                  else
+                    ),
+                  if (choice.value.isNotEmpty)
                     _accountField(
                       choice,
                       label: translations.ferux_accounts.csv_map_account(

@@ -126,6 +126,8 @@
     "include_in_available": "Include in available money",
     "save_error": "Couldn't save the account",
     "csv_map_account": "Choose an account for {{name}}",
+    "csv_transfer_account": "Choose an account for transfers involving {{name}}. The currency must match and the account must be open on every transfer date.",
+    "csv_no_transfer_account": "No account matches the currency and transfer dates for {{name}}. Check the CSV or create a matching account before importing.",
     "csv_payments": "Income and expenses from {{name}}",
     "csv_payment_account": "Choose a non-savings account in the original currency that was open for every payment from {{name}}. Transfers keep their original accounts.",
     "csv_no_payment_account": "No eligible account for payments from {{name}}. Check the currency and dates, or create a non-savings account before importing.",
