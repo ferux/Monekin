@@ -33,6 +33,11 @@ class SavingsAccountException implements Exception {
 }
 
 extension TransactionLinks on TransactionService {
+  Expression<bool> _eligibleForLink(Transactions tx, Accounts account) =>
+      tx.intervalPeriod.isNull() &
+      (account.isSaving.equals(false) |
+          tx.type.equalsValue(TransactionType.transfer));
+
   Selectable<bool> hasLinks(String id) => db
       .customSelect(
         'SELECT EXISTS (SELECT 1 FROM ferux_transaction_links '
@@ -54,9 +59,16 @@ extension TransactionLinks on TransactionService {
         final found =
             await (db.selectOnly(db.transactions)
                   ..addColumns([db.transactions.id])
+                  ..join([
+                    innerJoin(
+                      db.accounts,
+                      db.accounts.id.equalsExp(db.transactions.accountID),
+                      useColumns: false,
+                    ),
+                  ])
                   ..where(
                     db.transactions.id.isIn(batch) &
-                        db.transactions.intervalPeriod.isNull(),
+                        _eligibleForLink(db.transactions, db.accounts),
                   ))
                 .get();
         if (found.length != batch.length) {
@@ -91,10 +103,11 @@ extension TransactionLinks on TransactionService {
     int limit,
   ) {
     return getTransactionsFromPredicate(
-      predicate: TransactionFilterSet(isRecurrent: false, searchValue: search)
+      predicate: TransactionFilterSet(searchValue: search)
           .toTransactionExpression(
             extraFilters: (tx, a, ac, ra, rc, c, pc) => [
               tx.id.equals(parentId).not(),
+              _eligibleForLink(tx, a),
               const CustomExpression<bool>(
                 't.id NOT IN (SELECT child_id FROM ferux_transaction_links '
                 'UNION SELECT parent_id FROM ferux_transaction_links)',

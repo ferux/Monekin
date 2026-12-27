@@ -160,18 +160,23 @@ Future<void> _payTransaction(
 
   final transactionService = TransactionService.instance;
 
-  if (transaction.recurrentInfo.isRecurrent) {
-    await transactionService.saveTransactionWithDetails(
-      transactionToPost,
-      isEdit: false,
-      tagIds: transaction.tags.map((tag) => tag.id).toList(),
-      purchaseReceipt: transaction.purchaseReceipt,
-    );
-  } else {
-    final transactionResult = await transactionService.updateTransaction(
-      transactionToPost,
-    );
-    if (transactionResult <= 0) return;
+  try {
+    if (transaction.recurrentInfo.isRecurrent) {
+      await transactionService.saveTransactionWithDetails(
+        transactionToPost,
+        isEdit: false,
+        tagIds: transaction.tags.map((tag) => tag.id).toList(),
+        purchaseReceipt: transaction.purchaseReceipt,
+      );
+    } else {
+      final updated = await transactionService.updateTransaction(
+        transactionToPost,
+      );
+      if (updated <= 0) return;
+    }
+  } on SavingsAccountException {
+    MonekinSnackbar.error(SnackbarParams(t.ferux_links.savings_transfer_only));
+    return;
   }
 
   if (security != null &&

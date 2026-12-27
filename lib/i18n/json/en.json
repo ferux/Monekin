@@ -126,6 +126,7 @@
     "include_in_available": "Include in available money",
     "save_error": "Couldn't save the account",
     "csv_map_account": "Choose an account for {{name}}",
+    "csv_savings": "Savings accounts only allow transfers. Choose a spending account for income and expenses from {{name}} or create one before importing.",
     "csv_name_conflict": "The file uses the same full account name more than once for different groups. Change the name {{name}} for one of those accounts in the CSV.",
     "csv_preview_error": "Couldn't prepare the CSV preview"
   },

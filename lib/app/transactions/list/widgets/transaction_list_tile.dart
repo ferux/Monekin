@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:monekin/app/transactions/details/transaction_details.page.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
 import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/enum/transaction-swipe-actions.enum.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/extensions/color.extensions.dart';
@@ -814,10 +815,16 @@ Future<bool> executeTransactionSwipeAction(
           ? null
           : swipeAction.toTransactionStatus();
 
-      await TransactionViewActionService().updateTransactionStatus(
-        transaction.id,
-        newTrStatus,
-      );
+      try {
+        final updated = await TransactionViewActionService()
+            .updateTransactionStatus(transaction.id, newTrStatus);
+        if (updated == 0) return false;
+      } on SavingsAccountException {
+        MonekinSnackbar.error(
+          SnackbarParams(t.ferux_links.savings_transfer_only),
+        );
+        return false;
+      }
 
       MonekinSnackbar.success(SnackbarParams(t.transaction.edit_success));
       break;

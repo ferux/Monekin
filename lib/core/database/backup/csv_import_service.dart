@@ -46,6 +46,7 @@ class CsvImportPreview {
     required this.discardedTransfers,
     required this.accountChoices,
     required this.requiresAccountMapping,
+    this.savingsConflicts = const {},
   });
 
   /// Number of transactions that will be inserted
@@ -61,6 +62,7 @@ class CsvImportPreview {
 
   final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
   final bool requiresAccountMapping;
+  final Set<CsvAccountReference> savingsConflicts;
 }
 
 class _ImportPlan {
@@ -74,6 +76,7 @@ class _ImportPlan {
     required this.tagsById,
     required this.accountChoices,
     required this.requiresAccountMapping,
+    required this.savingsConflicts,
   });
 
   final List<TransactionInDB> transactions;
@@ -89,6 +92,7 @@ class _ImportPlan {
   final Map<String, Tag> tagsById;
   final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
   final bool requiresAccountMapping;
+  final Set<CsvAccountReference> savingsConflicts;
 }
 
 /// Writes the transactions read from a CSV in the database
@@ -239,7 +243,9 @@ class CsvImportService {
         return requireChoice(reference, exact.isEmpty ? candidates : exact);
       }
 
-      if (defaults.account != null) return defaults.account;
+      if (defaults.account case final fallback?) {
+        return accountsById[fallback.id] ?? fallback;
+      }
 
       final key = _accountKey(reference);
       final alreadyPlanned = newAccounts[key];
@@ -296,6 +302,10 @@ class CsvImportService {
     };
 
     var discardedTransfers = 0;
+    final spendingAccounts = accounts
+        .where((account) => !account.isSaving && account.closingDate == null)
+        .toList();
+    final savingsConflicts = <CsvAccountReference, AccountInDB?>{};
     final toInsert = <TransactionInDB>[];
     final tagLinks = <String, List<String>>{};
     final usedCategories = <String, Category>{
@@ -304,11 +314,22 @@ class CsvImportService {
 
     for (final tr in transactions) {
       final source = _sourceAccount(tr);
-      final account = resolved.putIfAbsent(
-        source,
-        () => resolveAccount(source),
-      );
+      var account = resolved.putIfAbsent(source, () => resolveAccount(source));
       final isTransfer = tr.type.isTransfer;
+
+      // Keep genuine transfers on the savings account. A payment with the
+      // same source name needs an explicit, eligible destination for import.
+      if (tr.type.isIncomeOrExpense && account?.isSaving == true) {
+        account = savingsConflicts.putIfAbsent(source, () {
+          final matches = accountChoices[source];
+          final candidates = matches == null
+              ? spendingAccounts
+              : matches
+                    .where((a) => !a.isSaving && a.closingDate == null)
+                    .toList();
+          return requireChoice(source, candidates);
+        });
+      }
 
       AccountInDB? receivingAccount;
       if (isTransfer) {
@@ -372,13 +393,17 @@ class CsvImportService {
       discardedTransfers: discardedTransfers,
       accountsById: {
         ...accountsById,
-        for (final account in [...newAccounts.values, ?defaults.account])
-          account.id: account,
+        for (final account in newAccounts.values) account.id: account,
+        if (defaults.account case final fallback?)
+          fallback.id: accountsById[fallback.id] ?? fallback,
       },
       categoriesById: usedCategories,
       tagsById: {for (final tag in tags) tag.id: tag},
       accountChoices: accountChoices,
-      requiresAccountMapping: resolved.values.contains(null),
+      requiresAccountMapping:
+          resolved.values.contains(null) ||
+          savingsConflicts.values.contains(null),
+      savingsConflicts: savingsConflicts.keys.toSet(),
     );
   }
 
@@ -441,6 +466,7 @@ class CsvImportService {
       discardedTransfers: plan.discardedTransfers,
       accountChoices: plan.accountChoices,
       requiresAccountMapping: plan.requiresAccountMapping,
+      savingsConflicts: plan.savingsConflicts,
     );
   }
 

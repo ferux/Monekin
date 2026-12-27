@@ -108,6 +108,95 @@ void main() {
     },
   );
 
+  test('CSV requires a spending account for savings expenses while preserving transfers', () async {
+    await db.into(db.currencies).insert(_usd);
+    for (final id in ['Reserve', 'Wallet']) {
+      await db
+          .into(db.accounts)
+          .insert(
+            AccountInDB(
+              id: id,
+              name: id,
+              date: DateTime(2024),
+              iniValue: 0,
+              type: AccountType.money,
+              isSaving: id == 'Reserve',
+              trackingMode: AccountTrackingMode.transactions,
+              iconId: 'wallet',
+              displayOrder: 0,
+              currencyId: 'USD',
+            ),
+          );
+    }
+
+    final rows = [
+      expense(1, account: 'Reserve'),
+      ParsedCsvTransaction(
+        type: TransactionType.transfer,
+        date: DateTime(2025),
+        amount: 20,
+        accountName: 'Reserve',
+        receivingAccountName: 'Wallet',
+      ),
+    ];
+    const ref = (name: 'Reserve', groupName: null);
+    final preview = await service.getPreview(rows, defaults);
+    expect(preview.requiresAccountMapping, isTrue);
+    expect(preview.savingsConflicts, contains(ref));
+    expect(preview.accountChoices[ref]!.single.id, 'Wallet');
+    await expectLater(
+      service.importTransactions(
+        rows,
+        defaults,
+        accountMappings: const {ref: 'Reserve'},
+      ),
+      throwsA(isA<CsvAccountMappingRequired>()),
+    );
+    expect(await db.select(db.transactions).get(), isEmpty);
+
+    expect(
+      await service.importTransactions(
+        rows,
+        defaults,
+        accountMappings: const {ref: 'Wallet'},
+      ),
+      2,
+    );
+    final saved = await db.select(db.transactions).get();
+    expect(saved.singleWhere((t) => t.type.isTransfer).accountID, 'Reserve');
+    expect(saved.singleWhere((t) => !t.type.isTransfer).accountID, 'Wallet');
+  });
+
+  test(
+    'a default account changed to savings after preview must be remapped',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      final account = Account(
+        id: 'default',
+        name: 'Cash',
+        iniValue: 0,
+        date: DateTime(2024),
+        type: AccountType.money,
+        displayOrder: 0,
+        iconId: 'wallet',
+        currency: _usd,
+      );
+      await db.into(db.accounts).insert(account);
+      final options = CsvImportDefaults(
+        category: defaults.category,
+        account: account,
+      );
+      final rows = [expense(0)];
+      expect((await service.getPreview(rows, options)).total, 1);
+      await db.update(db.accounts).replace(account.copyWith(isSaving: true));
+      await expectLater(
+        service.importTransactions(rows, options),
+        throwsA(isA<CsvAccountMappingRequired>()),
+      );
+      expect(await db.select(db.transactions).get(), isEmpty);
+    },
+  );
+
   test('imports a transfer as a single transaction without category', () async {
     await service.importTransactions([
       ParsedCsvTransaction(

@@ -98,14 +98,22 @@ class CsvImportReview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final choice in preview.accountChoices.entries) ...[
-                  if (choice.value.isEmpty)
+                  if (preview.savingsConflicts.contains(choice.key))
+                    InlineInfoCard(
+                      text: translations.ferux_accounts.csv_savings(
+                        name: choice.key.name,
+                      ),
+                      mode: InlineInfoCardMode.warn,
+                    ),
+                  if (choice.value.isEmpty &&
+                      !preview.savingsConflicts.contains(choice.key))
                     InlineInfoCard(
                       text: translations.ferux_accounts.csv_name_conflict(
                         name: choice.key.name,
                       ),
                       mode: InlineInfoCardMode.warn,
                     )
-                  else
+                  else if (choice.value.isNotEmpty)
                     DropdownButtonFormField<String>(
                       key: ValueKey((choice.key, accountMappings[choice.key])),
                       initialValue:

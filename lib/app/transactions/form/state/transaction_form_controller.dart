@@ -716,6 +716,12 @@ class TransactionFormController extends ChangeNotifier {
     _amountFieldSyncGuard = false;
   }
 
+  void _clearIneligibleSavingsAccount() {
+    if (transactionType.isIncomeOrExpense && fromAccount?.isSaving == true) {
+      fromAccount = null;
+    }
+  }
+
   void onTransactionTypeChanged(TransactionType newType) {
     if (newType == transactionType) return;
     if (newType != TransactionType.expense) {
@@ -724,9 +730,7 @@ class TransactionFormController extends ChangeNotifier {
     }
 
     transactionType = newType;
-    if (newType.isIncomeOrExpense && fromAccount?.isSaving == true) {
-      fromAccount = null;
-    }
+    _clearIneligibleSavingsAccount();
     if (transactionType.isTransfer && transactionValue.isNegative) {
       transactionValue = transactionValue * -1;
     }
@@ -798,9 +802,7 @@ class TransactionFormController extends ChangeNotifier {
       transferAccount = _prefillToAccount;
     }
 
-    if (transactionType.isIncomeOrExpense && fromAccount?.isSaving == true) {
-      fromAccount = null;
-    }
+    _clearIneligibleSavingsAccount();
 
     // On a transfer the source can't be the same account as the destination.
     // Drop a source that collides with a prefilled destination so it gets

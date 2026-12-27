@@ -14,6 +14,7 @@ import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction_exchange.dart';
+import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 
 void main() {
@@ -279,6 +280,56 @@ void main() {
         throwsA(isA<SavingsAccountException>()),
       );
       expect((await service.getTransactions().first).single.id, 'moving');
+    },
+  );
+
+  test(
+    'accepting or swiping a pending expense rechecks the savings flag',
+    () async {
+      final wallet = (await db.select(db.accounts).get()).single;
+      await db
+          .into(db.accounts)
+          .insert(wallet.copyWith(id: 'other', name: 'Other'));
+      await service.insertTransaction(
+        expense(charge: 50).copyWith(id: 'parent', accountID: 'other'),
+      );
+      final pending = expense(charge: 7)
+          .copyWith(status: const Value(TransactionStatus.pending));
+      await service.saveTransactionWithDetails(
+        pending,
+        isEdit: false,
+        tagIds: [],
+        parentId: 'parent',
+      );
+      await db.update(db.accounts).replace(wallet.copyWith(isSaving: true));
+
+      await expectLater(
+        service.updateTransaction(pending.copyWith(status: const Value(null))),
+        throwsA(isA<SavingsAccountException>()),
+      );
+      await expectLater(
+        service.updateStatus(pending.id, TransactionStatus.reconciled),
+        throwsA(isA<SavingsAccountException>()),
+      );
+      expect(
+        (await service.getTransactionById(pending.id).first)!.status,
+        TransactionStatus.pending,
+      );
+      expect(
+        await service.updateStatus(pending.id, TransactionStatus.voided),
+        1,
+      );
+      await expectLater(
+        service.updateStatus(pending.id, null),
+        throwsA(isA<SavingsAccountException>()),
+      );
+      await service.unlinkTransaction('parent', pending.id);
+      final candidates = await service.linkCandidates('parent', '', 20).first;
+      expect(candidates, isEmpty);
+      await expectLater(
+        service.linkTransactions('parent', [pending.id]),
+        throwsStateError,
+      );
     },
   );
 

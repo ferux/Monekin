@@ -1,7 +1,5 @@
-import 'package:drift/drift.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
-import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/debts/debt_service.dart';
 import 'package:monekin/core/database/services/account/asset_valuation_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
@@ -166,6 +164,10 @@ class TransactionViewActionService {
         MonekinSnackbar.success(
           SnackbarParams(t.transaction.duplicate_success),
         );
+      } on SavingsAccountException {
+        MonekinSnackbar.error(
+          SnackbarParams(t.ferux_links.savings_transfer_only),
+        );
       } catch (error) {
         MonekinSnackbar.error(SnackbarParams.fromError(error));
       }
@@ -200,10 +202,6 @@ class TransactionViewActionService {
     String transactionId,
     TransactionStatus? statusCodeString,
   ) {
-    final db = AppDB.instance;
-
-    return (db.update(db.transactions)
-          ..where((transaction) => transaction.id.equals(transactionId)))
-        .write(TransactionsCompanion(status: Value(statusCodeString)));
+    return transactionService.updateStatus(transactionId, statusCodeString);
   }
 }

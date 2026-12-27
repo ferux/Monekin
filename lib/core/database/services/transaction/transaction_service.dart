@@ -54,26 +54,88 @@ class TransactionService {
   TransactionService.forTesting(this.db)
     : _rates = ExchangeRateService.forTesting(db);
 
-  Future<int> insertTransaction(TransactionInDB transaction) async {
-    final toReturn = await db.into(db.transactions).insert(transaction);
+  Future<int> insertTransaction(TransactionInDB transaction) =>
+      db.transaction(() => _writeTransaction(transaction, isEdit: false));
 
-    // To update the getAccountsData() function results
-    // TODO: Check why we need this. The function already listen to changes in the transactions table
-    db.markTablesUpdated([db.accounts]);
-    return toReturn;
+  Future<int> updateTransaction(TransactionInDB transaction) =>
+      db.transaction(() => _writeTransaction(transaction, isEdit: true));
+
+  Future<int> updateStatus(String id, TransactionStatus? status) {
+    return db.transaction(() async {
+      final current = await (db.select(
+        db.transactions,
+      )..where((row) => row.id.equals(id))).getSingleOrNull();
+      if (current == null) return 0;
+
+      return _writeTransaction(
+        current.copyWith(status: Value(status)),
+        isEdit: true,
+      );
+    });
   }
 
-  Future<int> updateTransaction(TransactionInDB transaction) {
-    return db.transaction(() async {
-      if (transaction.intervalPeriod != null &&
-          await hasLinks(transaction.id).getSingle()) {
-        throw const LinkedRecurrenceException();
+  /// An account may become savings after a transaction was recorded.
+  /// Allow cancelling a pending item or editing historical metadata, while
+  /// preventing a new posting or a change to an existing debit or credit.
+  Future<bool> _canKeepSavingsEntry(TransactionInDB next) async {
+    final old = await (db.select(
+      db.transactions,
+    )..where((row) => row.id.equals(next.id))).getSingleOrNull();
+    if (old == null ||
+        old.accountID != next.accountID ||
+        old.type != next.type ||
+        old.value != next.value) {
+      return false;
+    }
+
+    if (next.status == TransactionStatus.voided) return true;
+    if (old.intervalPeriod != null && next.intervalPeriod != null) return true;
+    return old.date.isAtSameMomentAs(next.date) &&
+        old.intervalPeriod == next.intervalPeriod &&
+        old.status == next.status;
+  }
+
+  Future<int> _writeTransaction(
+    TransactionInDB transaction, {
+    required bool isEdit,
+    PurchaseReceipt? purchaseReceipt,
+  }) async {
+    if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
+      final account = await (db.select(
+        db.accounts,
+      )..where((row) => row.id.equals(transaction.accountID))).getSingle();
+      if (account.isSaving &&
+          (!isEdit || !await _canKeepSavingsEntry(transaction))) {
+        throw const SavingsAccountException();
       }
 
+      if (purchaseReceipt != null &&
+          (transaction.type != TransactionType.expense ||
+              !transaction.value.isFinite ||
+              transaction.value >= 0 ||
+              !purchaseReceipt.amount.isFinite ||
+              purchaseReceipt.amount <= 0 ||
+              purchaseReceipt.currency.code == account.currencyId)) {
+        throw ArgumentError('Invalid foreign-currency expense');
+      }
+    }
+
+    if (isEdit &&
+        transaction.intervalPeriod != null &&
+        await hasLinks(transaction.id).getSingle()) {
+      throw const LinkedRecurrenceException();
+    }
+
+    final int result;
+    if (isEdit) {
       final updated = await db.update(db.transactions).replace(transaction);
-      db.markTablesUpdated([db.accounts]);
-      return updated ? 1 : 0;
-    });
+      result = updated ? 1 : 0;
+    } else {
+      result = await db.into(db.transactions).insert(transaction);
+    }
+
+    db.markTablesUpdated([db.accounts]);
+    return result;
   }
 
   Future<void> saveTransactionWithDetails(
@@ -84,36 +146,20 @@ class TransactionService {
     String? parentId,
   }) {
     return db.transaction(() async {
-      if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
-        final account =
-            await (db.select(
-                  db.accounts,
-                )..where((account) => account.id.equals(transaction.accountID)))
-                .getSingle();
-        if (account.isSaving) throw const SavingsAccountException();
-        if (purchaseReceipt != null &&
-            (transaction.type != TransactionType.expense ||
-                !transaction.value.isFinite ||
-                transaction.value >= 0 ||
-                !purchaseReceipt.amount.isFinite ||
-                purchaseReceipt.amount <= 0 ||
-                purchaseReceipt.currency.code == account.currencyId)) {
-          throw ArgumentError('Invalid foreign-currency expense');
-        }
-      }
+      final result = await _writeTransaction(
+        transaction,
+        isEdit: isEdit,
+        purchaseReceipt: purchaseReceipt,
+      );
 
       if (isEdit) {
-        final updated = await updateTransaction(transaction);
-        if (updated == 0) throw StateError('Transaction could not be updated');
+        if (result == 0) throw StateError('Transaction could not be updated');
 
         await (db.delete(
           db.transactionTags,
         )..where((tag) => tag.transactionID.equals(transaction.id))).go();
-      } else {
-        await insertTransaction(transaction);
-        if (parentId != null) {
-          await linkTransactions(parentId, [transaction.id]);
-        }
+      } else if (parentId != null) {
+        await linkTransactions(parentId, [transaction.id]);
       }
 
       await db.batch((batch) {
