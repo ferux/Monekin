@@ -802,6 +802,76 @@ void main() {
   });
 
   group('switching tracking mode', () {
+    for (final previousSnapshot in [false, true]) {
+      test(
+        'an empty round trip preserves the original future buy (prior snapshot: $previousSnapshot)',
+        () async {
+          await insertAccount(accountId, AccountTrackingMode.transactions);
+          await insertSecurity(securityId, currentPrice: 10);
+          final now = DateTime.now();
+          if (previousSnapshot) {
+            await saveSnapshot(
+              accountId: accountId,
+              date: now.subtract(const Duration(days: 3)),
+              positions: [
+                (securityId: securityId, quantity: 2, avgCostPrice: 10),
+              ],
+              cash: 80,
+            );
+          } else {
+            await insertHolding(
+              accountId,
+              securityId,
+              quantity: 2,
+              avgCost: 10,
+            );
+          }
+          await insertTrade(
+            date: now.add(const Duration(days: 2)),
+            quantity: 2,
+            price: 10,
+            status: TransactionStatus.reconciled,
+          );
+          final original = await db.select(db.transactions).getSingle();
+
+          Future<void> switchTo(AccountTrackingMode mode) async {
+            final account = await db.select(db.accounts).getSingle();
+            await db.transaction(() async {
+              await service.convertTrackingMode(
+                accountId: accountId,
+                to: mode,
+                date: now,
+                snapshotCash: 100,
+              );
+              await db
+                  .update(db.accounts)
+                  .replace(account.copyWith(trackingMode: mode));
+            });
+          }
+
+          await switchTo(AccountTrackingMode.holdings);
+          expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+          expect(await db.select(db.holdings).get(), isEmpty);
+          final snapshots = await service.getAccountSnapshots(accountId).first;
+          expect(snapshots.first.cash, 100);
+          expect(snapshots.first.positions, isEmpty);
+          if (previousSnapshot) {
+            expect(snapshots.last.positions.single.row.quantity, 2);
+            expect(snapshots.last.cash, 80);
+          }
+
+          await switchTo(AccountTrackingMode.transactions);
+          expect(await db.select(db.transactions).getSingle(), original);
+          expect(await service.getHolding(accountId, securityId).first, isNull);
+          expect(await service.getHoldingsMarketValue(date: now).first, 0);
+          expect(
+            await service.getHoldingsMarketValue(date: original.date).first,
+            20,
+          );
+        },
+      );
+    }
+
     test('to holdings snapshots the positions built from trades', () async {
       await insertAccount(accountId, AccountTrackingMode.transactions);
       await insertSecurity(securityId, currentPrice: 200);

@@ -1228,9 +1228,8 @@ class HoldingService {
       effectiveDate,
       accountId: accountId,
     ).map(_position).get();
-    if (positions.isEmpty) return;
-
     if (to == AccountTrackingMode.holdings) {
+      // An empty snapshot supersedes earlier positions and clears stale holdings.
       await saveAccountSnapshot(
         accountId: accountId,
         date: effectiveDate,

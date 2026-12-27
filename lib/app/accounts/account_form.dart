@@ -192,12 +192,14 @@ class _AccountFormPageState extends State<AccountFormPage> {
 
     return AppDB.instance.transaction(() async {
       if (accountToSubmit.trackingMode != existingAccount.trackingMode) {
+        final conversionDate = DateTime.now();
         await HoldingService.instance.convertTrackingMode(
           accountId: accountToSubmit.id,
           to: accountToSubmit.trackingMode,
+          date: conversionDate,
           anchorTradeTitle: t.assets.holdings.opening_position,
           snapshotCash: await accountService
-              .getAccountCash(account: existingAccount)
+              .getAccountCash(account: existingAccount, date: conversionDate)
               .first,
         );
       }
