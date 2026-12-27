@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/tags/tag.dart';
 
 class TagService {
@@ -123,6 +124,32 @@ class TagService {
       );
 
       return (db.delete(db.tags)..where((tbl) => tbl.id.equals(tagId))).go();
+    });
+  }
+
+  Future<void> replaceTransactionTags(
+    Map<String, List<String>> tagsByTransaction,
+  ) {
+    return db.transaction(() async {
+      if (tagsByTransaction.isEmpty) return;
+
+      final count = db.transactions.id.count();
+      final selected =
+          await (db.selectOnly(db.transactions)
+                ..addColumns([count])
+                ..where(db.transactions.id.isIn(tagsByTransaction.keys)))
+              .getSingle();
+      if (selected.read(count) != tagsByTransaction.length) {
+        throw const MissingTransactionException();
+      }
+
+      for (final entry in tagsByTransaction.entries) {
+        await unlinkTagsFromTransaction(transactionId: entry.key);
+        await linkTagsToTransaction(
+          transactionId: entry.key,
+          tagIds: entry.value,
+        );
+      }
     });
   }
 

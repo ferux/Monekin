@@ -1,14 +1,25 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
+import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/holding.dart';
 import 'package:monekin/core/models/asset/security_type.enum.dart';
 import 'package:monekin/core/models/date-utils/periodicity.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
+import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
   late AppDB db;
@@ -145,6 +156,903 @@ void main() {
           ),
         );
   }
+
+  group('transaction edits and available positions', () {
+    late TransactionService transactions;
+
+    setUp(() async {
+      transactions = TransactionService.forTesting(db);
+      await insertAccount(accountId, AccountTrackingMode.transactions);
+      await insertSecurity(securityId, currentPrice: 10);
+    });
+
+    TransactionInDB trade(
+      String id,
+      double units,
+      int day, {
+      String security = securityId,
+    }) => TransactionInDB(
+      id: id,
+      type: TransactionType.investment,
+      accountID: accountId,
+      securityID: security,
+      quantity: units,
+      pricePerUnit: 10,
+      value: -units * 10,
+      date: DateTime(2026, 1, day),
+      isHidden: false,
+    );
+
+    Future<void> checkUnits(double expected) async {
+      final live = await service.getHolding(accountId, securityId).first;
+      final cached = await (db.select(
+        db.holdings,
+      )..where((h) => h.securityID.equals(securityId))).getSingleOrNull();
+      final market = await service
+          .getHoldingsMarketValue(accountIds: [accountId])
+          .first;
+      expect(live?.quantity ?? 0, closeTo(expected, 1e-16));
+      expect(cached?.quantity ?? 0, closeTo(expected, 1e-16));
+      expect(market, closeTo(expected * 10, 1e-14));
+    }
+
+    for (final (initial, sold, remainder) in [
+      (1.0, 0.99999, 0.00001),
+      (1000.0, 999.999, 0.001),
+    ]) {
+      for (final largeFirst in [true, false]) {
+        test(
+          'equal-time sales close $initial units (large first: $largeFirst)',
+          () async {
+            await transactions.insertTransaction(trade('buy', initial, 1));
+            await transactions.insertTransaction(
+              trade(largeFirst ? 'a' : 'z', -sold, 2),
+            );
+            final limit = await service.saleLimit(
+              accountId: accountId,
+              securityId: securityId,
+              date: DateTime(2026, 1, 2),
+            );
+            expect(limit.allows(remainder), isTrue);
+            expect(limit.allows(remainder + 1e-8), isFalse);
+            await transactions.insertTransaction(
+              trade(largeFirst ? 'z' : 'a', -remainder, 2),
+            );
+            await checkUnits(0);
+
+            // A closed position cannot lend its rounding allowance to another sale.
+            await expectLater(
+              transactions.insertTransaction(trade('extra', -1e-15, 3)),
+              throwsA(isA<InsufficientUnitsException>()),
+            );
+            await transactions.insertTransaction(trade('tiny', 1e-15, 4));
+            await checkUnits(1e-15);
+            await expectLater(
+              transactions.insertTransaction(trade('too-many', -2e-15, 5)),
+              throwsA(isA<InsufficientUnitsException>()),
+            );
+          },
+        );
+      }
+
+      test('a direct sale can close the last $remainder units', () async {
+        await transactions.insertTransaction(trade('buy', initial, 1));
+        await transactions.insertTransaction(trade('sold', -sold, 2));
+        await service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: remainder,
+          pricePerUnit: 10,
+          date: DateTime(2026, 1, 3),
+        );
+        expect(await db.select(db.transactions).get(), hasLength(3));
+        await checkUnits(0);
+      });
+    }
+
+    test(
+      'a snapshot does not fund uncovered sales in single or batch edits',
+      () async {
+        const broker = 'snapshot';
+        await insertAccount(broker, AccountTrackingMode.holdings);
+        await saveSnapshot(
+          accountId: broker,
+          date: DateTime(2026, 1, 1),
+          positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+          cash: 100,
+        );
+        final sale = trade('sale', -2, 3).copyWith(
+          accountID: broker,
+          status: const Value(TransactionStatus.voided),
+        );
+        final buy = trade('buy', 1, 2);
+        await transactions.insertTransaction(sale);
+        await transactions.insertTransaction(buy);
+
+        await expectLater(
+          transactions.updateStatus(sale.id, TransactionStatus.reconciled),
+          throwsA(isA<SnapshotTradePostingException>()),
+        );
+        await expectLater(
+          transactions.updateTransactions([
+            trade('buy', 3, 2),
+            sale.copyWith(status: const Value(TransactionStatus.reconciled)),
+          ]),
+          throwsA(isA<SnapshotTradePostingException>()),
+        );
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([buy, sale]),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          1,
+        );
+        expect(
+          (await service.getHolding(broker, securityId).first)!.quantity,
+          7,
+        );
+        expect(
+          (await service.getAccountSnapshots(broker).first).single.cash,
+          100,
+        );
+      },
+    );
+
+    test('a snapshot account rejects direct trades even with enough earlier purchases', () async {
+      const broker = 'snapshot-direct';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await insertTrade(
+        account: broker,
+        quantity: 5,
+        price: 10,
+        date: DateTime(2026, 1, 1),
+      );
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 1, 2),
+        positions: [(securityId: securityId, quantity: 5, avgCostPrice: 10)],
+        cash: 50,
+      );
+      final before = await db.select(db.transactions).getSingle();
+      final mirror = await db.select(db.holdings).getSingle();
+      final blocked = throwsA(
+        isA<SnapshotTradePostingException>().having(
+          (error) => transactionWriteError(t, error).title,
+          'message',
+          t.transaction.list.snapshot_trade,
+        ),
+      );
+
+      await expectLater(
+        service.buy(
+          accountId: broker,
+          securityId: securityId,
+          quantity: 1,
+          pricePerUnit: 10,
+        ),
+        blocked,
+      );
+      await expectLater(
+        service.sell(
+          accountId: broker,
+          securityId: securityId,
+          quantity: 1,
+          pricePerUnit: 10,
+        ),
+        blocked,
+      );
+      for (final units in [1.0, -1.0]) {
+        final row = trade('new', units, 3).copyWith(accountID: broker);
+        await expectLater(transactions.insertTransaction(row), blocked);
+        await expectLater(
+          transactions.saveTransactionWithDetails(
+            row,
+            isEdit: false,
+            tagIds: [],
+          ),
+          blocked,
+        );
+      }
+      expect(await db.select(db.transactions).getSingle(), before);
+      expect(await db.select(db.holdings).getSingle(), mirror);
+
+      await expectLater(
+        transactions.updateTransaction(
+          before.copyWith(date: DateTime(2026, 1, 3)),
+        ),
+        blocked,
+      );
+      await transactions.updateTransaction(
+        before.copyWith(date: DateTime(2026, 1, 1, 1)),
+      );
+      await transactions.updateTransaction(
+        before.copyWith(notes: const Value('Historic buy')),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).notes,
+        'Historic buy',
+      );
+      expect(await db.select(db.holdings).getSingle(), mirror);
+    });
+
+    for (final units in [1.0, -1.0]) {
+      test(
+        'a posted $units trade must stay on the same side of the effective snapshot',
+        () async {
+          const broker = 'snapshot-boundary';
+          await insertAccount(broker, AccountTrackingMode.holdings);
+          final boundary = DateTime(2026, 1, 4);
+          final later = boundary.add(const Duration(milliseconds: 1));
+          await insertTrade(
+            account: broker,
+            quantity: 5,
+            price: 10,
+            date: DateTime(2026),
+          );
+          final before = trade('before', units, 3).copyWith(accountID: broker);
+          final after = trade('after', units, 5).copyWith(accountID: broker);
+          await db.into(db.transactions).insert(before);
+          await db.into(db.transactions).insert(after);
+          await saveSnapshot(
+            accountId: broker,
+            date: DateTime(2026, 1, 2),
+            positions: [],
+          );
+          await saveSnapshot(
+            accountId: broker,
+            date: boundary,
+            positions: [
+              (securityId: securityId, quantity: 4, avgCostPrice: 10),
+            ],
+            cash: 60,
+          );
+          final mirror = await db.select(db.holdings).getSingle();
+
+          final atBoundary = before.copyWith(date: boundary);
+          await transactions.updateTransaction(atBoundary);
+          await expectLater(
+            transactions.updateTransaction(atBoundary.copyWith(date: later)),
+            throwsA(isA<SnapshotTradePostingException>()),
+          );
+          await expectLater(
+            transactions.updateTransactions([
+              atBoundary.copyWith(notes: const Value('must roll back')),
+              after.copyWith(date: boundary),
+            ]),
+            throwsA(isA<SnapshotTradePostingException>()),
+          );
+          final rows = await db.select(db.transactions).get();
+          expect(rows, containsAll([atBoundary, after]));
+          expect(await db.select(db.holdings).getSingle(), mirror);
+        },
+      );
+
+      for (final status in [
+        TransactionStatus.pending,
+        TransactionStatus.voided,
+      ]) {
+        test(
+          'snapshot mode rejects posting $units units from $status and rolls back the batch',
+          () async {
+            const broker = 'snapshot-post';
+            await insertAccount(broker, AccountTrackingMode.holdings);
+            await insertTrade(
+              account: broker,
+              quantity: 2,
+              price: 10,
+              date: DateTime(2026),
+            );
+            await saveSnapshot(
+              accountId: broker,
+              date: DateTime(2026, 1, 2),
+              positions: [
+                (securityId: securityId, quantity: 2, avgCostPrice: 10),
+              ],
+              cash: 80,
+            );
+            final scheduled = trade(
+              'scheduled',
+              units,
+              3,
+            ).copyWith(accountID: broker, status: Value(status));
+            await db.into(db.transactions).insert(scheduled);
+            final other = trade('other', 1, 1);
+            await transactions.insertTransaction(other);
+            final rows = await db.select(db.transactions).get();
+            final mirrors = await db.select(db.holdings).get();
+
+            final blocked = throwsA(isA<SnapshotTradePostingException>());
+            await expectLater(
+              transactions.updateStatus(scheduled.id, null),
+              blocked,
+            );
+            await expectLater(
+              transactions.updateTransactions([
+                trade('other', 4, 1),
+                scheduled.copyWith(
+                  status: const Value(TransactionStatus.reconciled),
+                ),
+              ]),
+              blocked,
+            );
+            expect(
+              await db.select(db.transactions).get(),
+              unorderedEquals(rows),
+            );
+            expect(
+              await db.select(db.holdings).get(),
+              unorderedEquals(mirrors),
+            );
+          },
+        );
+      }
+    }
+
+    test('old deficits can shrink in snapshot mode without changing the mirrored position', () async {
+      const broker = 'repair';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 1, 1),
+        positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+      );
+      await insertTrade(
+        account: broker,
+        quantity: 1,
+        price: 10,
+        date: DateTime(2026, 1, 2),
+      );
+      final sale = trade('legacy', -3, 3).copyWith(accountID: broker);
+      await db.into(db.transactions).insert(sale);
+      final reduced = sale.copyWith(quantity: const Value(-2), value: 20);
+      await transactions.updateTransaction(reduced);
+      await expectLater(
+        transactions.updateTransactions([sale]),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      expect(await db.select(db.transactions).get(), contains(reduced));
+      expect((await service.getHolding(broker, securityId).first)!.quantity, 7);
+    });
+
+    for (final saleFirst in [true, false]) {
+      test(
+        'buys precede sales at equal instants regardless of IDs (sale first: $saleFirst)',
+        () async {
+          final buy = trade(saleFirst ? 'z' : 'a', 2, 1);
+          final sale = trade(saleFirst ? 'a' : 'z', -2, 2);
+          await transactions.insertTransaction(buy);
+          await transactions.insertTransaction(sale);
+          await transactions.updateTransaction(sale.copyWith(date: buy.date));
+          await checkUnits(0);
+          expect(
+            await service.availableUnitsForSale(
+              accountId: accountId,
+              securityId: securityId,
+              date: buy.date,
+            ),
+            0,
+          );
+        },
+      );
+
+      test(
+        'bulk restore validates the final history (sale selected first: $saleFirst)',
+        () async {
+          final buy = trade('buy', 2, 1);
+          final sale = trade('sale', -2, 2);
+          await transactions.insertTransaction(buy);
+          await transactions.insertTransaction(sale);
+          final selection = saleFirst ? [sale, buy] : [buy, sale];
+          for (final status in [
+            TransactionStatus.voided,
+            TransactionStatus.reconciled,
+          ]) {
+            await transactions.updateTransactions(
+              selection.map((t) => t.copyWith(status: Value(status))),
+            );
+            final stored = await db.select(db.transactions).get();
+            expect(stored.map((t) => t.status), everyElement(status));
+            await checkUnits(0);
+          }
+          await transactions.deleteTransactions(selection.map((t) => t.id));
+          expect(await db.select(db.transactions).get(), isEmpty);
+        },
+      );
+    }
+
+    test('an earlier purchase cannot be reduced, moved, cancelled or removed past a covered sale', () async {
+      final buy = trade('buy', 2, 1);
+      final sale = trade('sale', -2, 2);
+      final later = trade('later', 3, 3);
+      for (final row in [buy, sale, later]) {
+        await transactions.insertTransaction(row);
+      }
+
+      for (final edit in [
+        () => transactions.updateTransaction(trade('buy', 1, 1)),
+        () => transactions.updateTransaction(trade('buy', 2, 4)),
+        () => transactions.updateStatus(buy.id, TransactionStatus.voided),
+        () => transactions.updateStatus(buy.id, TransactionStatus.pending),
+        () => transactions.deleteTransaction(buy.id),
+      ]) {
+        await expectLater(edit(), throwsA(isA<InsufficientUnitsException>()));
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([buy, sale, later]),
+        );
+        await checkUnits(3);
+      }
+    });
+
+    test(
+      'one invalid position rolls back all rows and holding updates in a batch',
+      () async {
+        await insertSecurity('other', currentPrice: 10);
+        final first = trade('first', 1, 1, security: 'other');
+        final buy = trade('buy', 2, 1);
+        final sale = trade('sale', -2, 2);
+        for (final row in [first, buy, sale]) {
+          await transactions.insertTransaction(row);
+        }
+        await expectLater(
+          transactions.updateTransactions([
+            trade('first', 3, 1, security: 'other'),
+            trade('buy', 1, 1),
+          ]),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        expect(
+          await db.select(db.transactions).get(),
+          unorderedEquals([first, buy, sale]),
+        );
+        expect((await db.select(db.holdings).getSingle()).quantity, 1);
+      },
+    );
+
+    test('a restored shortfall can be repaired in stages without allowing new deficits', () async {
+      final old = trade('old', -3, 3);
+      await db.into(db.transactions).insert(old);
+      await transactions.insertTransaction(trade('repair', 1, 1));
+      await expectLater(
+        transactions.updateTransaction(trade('old', -4, 3)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await expectLater(
+        transactions.insertTransaction(trade('extra', -1, 4)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await transactions.insertTransaction(trade('rest', 2, 2));
+      await checkUnits(0);
+      expect((await db.select(db.transactions).get()), contains(old));
+    });
+
+    test('a restored posted sale stays funded without entering the current holding early', () async {
+      final buy = trade('buy', 2, 1);
+      await transactions.insertTransaction(buy);
+      final later = trade('future', -2, 2).copyWith(
+        date: DateTime.now().add(const Duration(days: 1)),
+        status: const Value(TransactionStatus.reconciled),
+      );
+      await db.into(db.transactions).insert(later);
+      await expectLater(
+        transactions.updateStatus(buy.id, TransactionStatus.voided),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      expect(
+        await db.select(db.transactions).get(),
+        unorderedEquals([buy, later]),
+      );
+      await checkUnits(2);
+    });
+
+    test('positive fractions accumulate and a zero position cannot fund even a tiny sale', () async {
+      const step = 0.0000001;
+      await transactions.insertTransaction(trade('one', step, 1));
+      await checkUnits(step);
+      await transactions.insertTransaction(trade('two', step, 2));
+      await checkUnits(2 * step);
+      expect(
+        await service.availableUnitsForSale(
+          accountId: accountId,
+          securityId: securityId,
+          date: DateTime(2026, 1, 3),
+        ),
+        closeTo(2 * step, 1e-16),
+      );
+      await transactions.insertTransaction(trade('all', -2 * step, 3));
+      await checkUnits(0);
+      expect(HoldingService.canSell(1e-12, 0), isFalse);
+      await expectLater(
+        transactions.insertTransaction(trade('extra', -1e-12, 4)),
+        throwsA(isA<InsufficientUnitsException>()),
+      );
+      await service.sell(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: step,
+        pricePerUnit: 10,
+      );
+      expect(await db.select(db.transactions).get(), hasLength(3));
+    });
+
+    test(
+      'a future trade stays pending until accepted today or confirmed when due',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(
+              const CurrencyInDB(
+                code: 'USD',
+                symbol: r'$',
+                name: 'US Dollar',
+                decimalPlaces: 2,
+                isDefault: true,
+                type: 0,
+              ),
+            );
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 2,
+          price: 10,
+          date: now.add(const Duration(days: 2)),
+          status: TransactionStatus.pending,
+        );
+        final pending = await db.select(db.transactions).getSingle();
+        final due = pending.copyWith(
+          id: 'due',
+          date: now.subtract(const Duration(days: 1)),
+        );
+        await transactions.insertTransaction(due);
+
+        await expectLater(
+          transactions.updateTransactions([
+            for (final trade in [due, pending])
+              trade.copyWith(status: const Value(TransactionStatus.reconciled)),
+          ]),
+          throwsA(isA<FutureTradeException>()),
+        );
+        await expectLater(
+          transactions.updateStatus(pending.id, null),
+          throwsA(isA<FutureTradeException>()),
+        );
+        final selection = await db.select(db.transactions).get();
+        expect(
+          selection.map((t) => t.status),
+          everyElement(TransactionStatus.pending),
+        );
+        expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+
+        final saved = (await transactions
+            .getTransactionById(pending.id)
+            .first)!;
+        await transactions.updateTransaction(
+          buildAcceptedTransaction(saved, datetime: now),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          2,
+        );
+        expect(
+          (await transactions.getTransactionById(pending.id).first)!.date,
+          now,
+        );
+        await transactions.updateStatus(due.id, TransactionStatus.reconciled);
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          4,
+        );
+      },
+    );
+
+    test(
+      'moving a posted buy into the future leaves its position and date intact',
+      () async {
+        final now = DateTime.now();
+        await service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 10,
+          date: now,
+        );
+        final trade = await db.select(db.transactions).getSingle();
+        final later = now.add(const Duration(days: 1));
+        await expectLater(
+          transactions.updateTransactions([trade.copyWith(date: later)]),
+          throwsA(isA<FutureTradeException>()),
+        );
+        expect((await db.select(db.transactions).getSingle()).date, trade.date);
+        await expectLater(
+          service.buy(
+            accountId: accountId,
+            securityId: securityId,
+            quantity: 1,
+            pricePerUnit: 10,
+            date: later,
+          ),
+          throwsA(isA<FutureTradeException>()),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          2,
+        );
+      },
+    );
+
+    test(
+      'restored future buys are unavailable on every current position view',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(Currency(code: 'USD', name: 'Dollar', symbol: r'$'));
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 2,
+          price: 10,
+          date: now.subtract(const Duration(hours: 1)),
+        );
+        await insertTrade(
+          quantity: 2,
+          price: 30,
+          date: now.add(const Duration(days: 2)),
+          status: TransactionStatus.reconciled,
+        );
+        await insertHolding(accountId, securityId, quantity: 4, avgCost: 20);
+        final trades = await db.select(db.transactions).get();
+        final position = (await service
+            .getHolding(accountId, securityId)
+            .first)!;
+        expect((position.quantity, position.avgCostPrice), (2, 10));
+        expect(
+          (await service.getHoldingsForAccount(accountId).first)
+              .single
+              .quantity,
+          2,
+        );
+        expect((await service.getAllHoldings().first).single.quantity, 2);
+        expect(
+          (await service.getHoldingsForSecurity(securityId).first)
+              .single
+              .data
+              .quantity,
+          2,
+        );
+
+        await service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 3,
+          pricePerUnit: 10,
+        );
+        await service.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final cache = await db.select(db.holdings).getSingle();
+        expect((cache.quantity, cache.avgCostPrice), (2, 10));
+        expect(await db.select(db.transactions).get(), unorderedEquals(trades));
+      },
+    );
+
+    test(
+      'a live position appears when a restored buy falls due without a write',
+      () async {
+        var now = DateTime(2026, 1, 3);
+        final due = now.add(const Duration(milliseconds: 150));
+        final live = HoldingService.forTesting(db, clock: () => now);
+        await insertTrade(
+          quantity: 2,
+          price: 12,
+          date: due,
+          status: TransactionStatus.reconciled,
+        );
+        await live.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final positions = StreamIterator(
+          live.getHolding(accountId, securityId),
+        );
+        final values = StreamIterator(
+          live.getHoldingsMarketValue(accountIds: [accountId]),
+        );
+        addTearDown(positions.cancel);
+        addTearDown(values.cancel);
+        expect(await positions.moveNext(), isTrue);
+        expect(positions.current, isNull);
+        expect(await values.moveNext(), isTrue);
+        expect(values.current, 0);
+
+        now = due;
+        expect(
+          await positions.moveNext().timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(positions.current!.quantity, 2);
+        expect(
+          await values.moveNext().timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(values.current, 20);
+        expect(
+          (await live.getHoldingsForAccount(accountId).first).single.quantity,
+          2,
+        );
+        expect(
+          (await db.select(db.transactions).getSingle()).status,
+          TransactionStatus.reconciled,
+        );
+      },
+    );
+
+    test(
+      'the write rechecks available units without counting the edited sale',
+      () async {
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 5,
+          price: 10,
+          date: now.subtract(const Duration(days: 3)),
+        );
+        await insertTrade(
+          quantity: -2,
+          price: 10,
+          date: now.subtract(const Duration(days: 1)),
+        );
+        final sale = (await db.select(db.transactions).get()).singleWhere(
+          (trade) => trade.quantity! < 0,
+        );
+        expect(
+          await service.availableUnitsForSale(
+            accountId: accountId,
+            securityId: securityId,
+            date: sale.date,
+            editingId: sale.id,
+          ),
+          5,
+        );
+
+        // Another sale posts while the first sale is open for editing.
+        await insertTrade(
+          quantity: -1,
+          price: 10,
+          date: now.subtract(const Duration(hours: 1)),
+        );
+        await expectLater(
+          transactions.updateTransaction(
+            sale.copyWith(quantity: const Value(-5), value: 50),
+          ),
+          throwsA(isA<InsufficientUnitsException>()),
+        );
+        final saved = (await db.select(db.transactions).get()).singleWhere(
+          (t) => t.id == sale.id,
+        );
+        expect(saved, sale);
+        await transactions.updateTransaction(
+          sale.copyWith(quantity: const Value(-4), value: 40),
+        );
+        expect(await service.getHolding(accountId, securityId).first, isNull);
+      },
+    );
+
+    test('bulk void and single status changes rebuild the position', () async {
+      for (final day in [1, 2]) {
+        await service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 10,
+          date: DateTime(2026, 1, day),
+        );
+      }
+      final trades = await db.select(db.transactions).get();
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        4,
+      );
+      await transactions.updateTransactions(
+        trades.map(
+          (row) => row.copyWith(status: const Value(TransactionStatus.voided)),
+        ),
+      );
+      expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+
+      await transactions.updateStatus(
+        trades.first.id,
+        TransactionStatus.reconciled,
+      );
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        2,
+      );
+      await transactions.updateStatus(
+        trades.first.id,
+        TransactionStatus.pending,
+      );
+      expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+    });
+
+    test(
+      'moving a buy past a sale replays the cost basis in date order',
+      () async {
+        await insertTrade(quantity: 2, price: 10, date: DateTime(2026, 1, 1));
+        await insertTrade(quantity: 2, price: 30, date: DateTime(2026, 1, 2));
+        await insertTrade(quantity: -2, price: 20, date: DateTime(2026, 1, 3));
+        await service.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final trades = await db.select(db.transactions).get();
+        final buy = trades.singleWhere((t) => t.pricePerUnit == 30);
+        await transactions.updateTransactions([
+          buy.copyWith(date: DateTime(2026, 1, 4)),
+        ]);
+        final holding = (await service
+            .getHolding(accountId, securityId)
+            .first)!;
+        expect((holding.quantity, holding.avgCostPrice), (2, 30));
+      },
+    );
+
+    test('a failed position update rolls back the status change', () async {
+      await service.buy(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: 2,
+        pricePerUnit: 10,
+        date: DateTime(2026, 1, 1),
+      );
+      final trade = await db.select(db.transactions).getSingle();
+      await db.customStatement("""
+        CREATE TRIGGER reject_delete BEFORE DELETE ON holdings
+        BEGIN SELECT RAISE(ABORT, 'replay failed'); END
+      """);
+      await expectLater(
+        transactions.updateTransactions([
+          trade.copyWith(status: const Value(TransactionStatus.voided)),
+        ]),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).status,
+        trade.status,
+      );
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        2,
+      );
+    });
+
+    test('editing an old trade preserves snapshot-backed positions', () async {
+      const broker = 'snapshot-broker';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await insertTrade(
+        account: broker,
+        quantity: 2,
+        price: 10,
+        date: DateTime(2026),
+      );
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 2),
+        positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+      );
+      final trade = await db.select(db.transactions).getSingle();
+      await transactions.updateTransactions([
+        trade.copyWith(status: const Value(TransactionStatus.voided)),
+      ]);
+      await expectLater(
+        transactions.updateStatus(trade.id, null),
+        throwsA(isA<SnapshotTradePostingException>()),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).status,
+        TransactionStatus.voided,
+      );
+      expect((await service.getHolding(broker, securityId).first)!.quantity, 7);
+    });
+  });
 
   test('computes weighted-average cost across several buys', () async {
     await insertTrade(quantity: 10, price: 100, date: DateTime(2026, 1, 1));
@@ -419,6 +1327,46 @@ void main() {
       await insertSecurity(securityId, currentPrice: 100);
     });
 
+    test(
+      'backdated buys and sells keep the cache aligned with the ledger',
+      () async {
+        Future<void> buy(int day, double price) => service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: price,
+          date: DateTime(2026, 1, day),
+        );
+        Future<void> sell(int day) => service.sell(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 15,
+          date: DateTime(2026, 1, day),
+        );
+        Future<void> verify(double quantity, double average) async {
+          final cached = await db.select(db.holdings).getSingle();
+          final position = (await service
+              .getHolding(accountId, securityId)
+              .first)!;
+          expect((cached.quantity, cached.avgCostPrice), (quantity, average));
+          expect(
+            (position.quantity, position.avgCostPrice),
+            (quantity, average),
+          );
+        }
+
+        await buy(2, 10);
+        await buy(5, 30);
+        await sell(1);
+        expect(await db.select(db.transactions).get(), hasLength(2));
+        await sell(4);
+        await verify(2, 30);
+        await buy(3, 10);
+        await verify(4, 20);
+      },
+    );
+
     test('sell refuses to trade more units than are held', () async {
       await service.buy(
         accountId: accountId,
@@ -463,6 +1411,76 @@ void main() {
   });
 
   group('switching tracking mode', () {
+    for (final previousSnapshot in [false, true]) {
+      test(
+        'an empty round trip preserves the original future buy (prior snapshot: $previousSnapshot)',
+        () async {
+          await insertAccount(accountId, AccountTrackingMode.transactions);
+          await insertSecurity(securityId, currentPrice: 10);
+          final now = DateTime.now();
+          if (previousSnapshot) {
+            await saveSnapshot(
+              accountId: accountId,
+              date: now.subtract(const Duration(days: 3)),
+              positions: [
+                (securityId: securityId, quantity: 2, avgCostPrice: 10),
+              ],
+              cash: 80,
+            );
+          } else {
+            await insertHolding(
+              accountId,
+              securityId,
+              quantity: 2,
+              avgCost: 10,
+            );
+          }
+          await insertTrade(
+            date: now.add(const Duration(days: 2)),
+            quantity: 2,
+            price: 10,
+            status: TransactionStatus.reconciled,
+          );
+          final original = await db.select(db.transactions).getSingle();
+
+          Future<void> switchTo(AccountTrackingMode mode) async {
+            final account = await db.select(db.accounts).getSingle();
+            await db.transaction(() async {
+              await service.convertTrackingMode(
+                accountId: accountId,
+                to: mode,
+                date: now,
+                snapshotCash: 100,
+              );
+              await db
+                  .update(db.accounts)
+                  .replace(account.copyWith(trackingMode: mode));
+            });
+          }
+
+          await switchTo(AccountTrackingMode.holdings);
+          expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+          expect(await db.select(db.holdings).get(), isEmpty);
+          final snapshots = await service.getAccountSnapshots(accountId).first;
+          expect(snapshots.first.cash, 100);
+          expect(snapshots.first.positions, isEmpty);
+          if (previousSnapshot) {
+            expect(snapshots.last.positions.single.row.quantity, 2);
+            expect(snapshots.last.cash, 80);
+          }
+
+          await switchTo(AccountTrackingMode.transactions);
+          expect(await db.select(db.transactions).getSingle(), original);
+          expect(await service.getHolding(accountId, securityId).first, isNull);
+          expect(await service.getHoldingsMarketValue(date: now).first, 0);
+          expect(
+            await service.getHoldingsMarketValue(date: original.date).first,
+            20,
+          );
+        },
+      );
+    }
+
     test('to holdings snapshots the positions built from trades', () async {
       await insertAccount(accountId, AccountTrackingMode.transactions);
       await insertSecurity(securityId, currentPrice: 200);
@@ -799,6 +1817,292 @@ void main() {
       expect(v.market, closeTo(5 * 50, 0.001));
       expect(v.cost, closeTo(5 * 42, 0.001));
     });
+  });
+
+  group('quote refresh', () {
+    final first = DateTime(2026, 12, 21, 17, 30);
+    final refresh = DateTime(2026, 12, 22, 16, 45);
+
+    setUp(() async {
+      await insertAccount(accountId, AccountTrackingMode.holdings);
+      for (final symbol in ['AAA', 'BBB.ME']) {
+        await db
+            .into(db.securities)
+            .insert(
+              SecurityInDB(
+                id: symbol,
+                name: symbol,
+                type: SecurityType.stock,
+                currencyId: 'USD',
+                ticker: symbol,
+                currentPrice: 100,
+              ),
+            );
+      }
+      await saveSnapshot(
+        accountId: accountId,
+        date: first,
+        cash: 120,
+        positions: [
+          (securityId: 'AAA', quantity: 2, avgCostPrice: 100),
+          (securityId: 'BBB.ME', quantity: 5, avgCostPrice: 40),
+        ],
+      );
+    });
+
+    Future<MarketQuote> price(String symbol) async => MarketQuote(
+      symbol: symbol,
+      currencyCode: 'USD',
+      price: symbol == 'AAA' ? 112 : 42,
+    );
+
+    test('a security used only in history cannot be deleted until its snapshot is removed', () async {
+      await db.customStatement('PRAGMA foreign_keys = ON');
+      final securities = SecurityService.forTesting(db);
+      await service.refreshPortfolio(
+        accountId,
+        fetchQuote: price,
+        clock: () => refresh,
+      );
+      final history = await service.getAccountSnapshots(accountId).first;
+      await service.deleteAccountSnapshot(history.last.id, accountId);
+      await saveSnapshot(
+        accountId: accountId,
+        date: refresh.add(const Duration(hours: 1)),
+        positions: [],
+      );
+
+      expect(await securities.deleteSecurity('AAA'), 0);
+      final saved = (await service.getAccountSnapshots(accountId).first).last;
+      expect(saved.savedValue, 554);
+      expect(saved.positionsCount, 2);
+
+      await service.deleteAccountSnapshot(saved.id, accountId);
+      expect(await securities.deleteSecurity('AAA'), 1);
+    });
+
+    test('cash uses the original instant across time zones and excludes the anchor posting', () async {
+      await db.customStatement(
+        "UPDATE accountSnapshots SET date = '2026-12-21T10:00:00.100 +01:00', cash = 100",
+      );
+      await db.customStatement('''
+        INSERT INTO transactions(id, accountID, date, type, value, categoryID) VALUES
+          ('anchor', 'acc-1', '2026-12-21T09:00:00.100Z', 'I', 20, 'income'),
+          ('deposit', 'acc-1', '2026-12-21T05:00:00.000 -05:00', 'I', 10, 'income'),
+          ('early', 'acc-1', '2026-12-21T17:00:00.000 +09:00', 'I', 99, 'income')
+      ''');
+      await service.refreshPortfolio(
+        accountId,
+        fetchQuote: price,
+        clock: () => refresh,
+      );
+      expect(
+        (await service.getAccountSnapshots(accountId).first).first.cash,
+        110,
+      );
+    });
+
+    test(
+      'historical snapshots retain the conversion used for market prices',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(Currency(code: 'RUB', name: 'Ruble', symbol: '₽'));
+        await db
+            .into(db.userSettings)
+            .insert(
+              const UserSetting(
+                settingKey: SettingKey.preferredCurrency,
+                settingValue: 'USD',
+              ),
+            );
+        await (db.update(db.securities)..where((s) => s.id.equals('BBB.ME')))
+            .write(const SecuritiesCompanion(currencyId: Value('RUB')));
+        Future<MarketQuote> load(String symbol) async => symbol == 'AAA'
+            ? await price(symbol)
+            : MarketQuote(symbol: symbol, currencyCode: 'RUB', price: 4200);
+
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            fetchQuote: load,
+            clock: () => refresh,
+          ),
+          throwsA(isA<MissingPortfolioPrices>()),
+        );
+        expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+        await db
+            .into(db.exchangeRates)
+            .insert(
+              ExchangeRateInDB(
+                id: 'rate',
+                currencyCode: 'RUB',
+                date: first,
+                exchangeRate: 0.01,
+              ),
+            );
+        await service.refreshPortfolio(
+          accountId,
+          fetchQuote: load,
+          clock: () => refresh,
+        );
+        await db.delete(db.exchangeRates).go();
+        await (db.update(db.securities)..where((s) => s.id.equals('BBB.ME')))
+            .write(const SecuritiesCompanion(currencyId: Value('USD')));
+        await (db.update(db.accounts)..where((a) => a.id.equals(accountId)))
+            .write(const AccountsCompanion(currencyId: Value('EUR')));
+        final saved =
+            (await service.getAccountSnapshots(accountId).first).first;
+        expect(saved.savedValue, 554);
+        expect(
+          saved
+              .displayCurrency(Currency(code: 'EUR', name: 'Euro', symbol: '€'))
+              .code,
+          'USD',
+        );
+        expect(
+          saved.positions
+              .singleWhere((p) => p.security.id == 'BBB.ME')
+              .valuation,
+          (
+            price: 4200.0,
+            rate: 0.01,
+            securityCurrency: 'RUB',
+            accountCurrency: 'USD',
+            inferred: false,
+          ),
+        );
+      },
+    );
+
+    test('a snapshot write failure rolls back every security price', () async {
+      await db.customStatement(
+        "CREATE TRIGGER reject_snapshot BEFORE INSERT ON ferux_snapshot_prices BEGIN SELECT RAISE(ABORT, 'rejected'); END",
+      );
+      await expectLater(
+        service.refreshPortfolio(
+          accountId,
+          fetchQuote: price,
+          clock: () => refresh,
+        ),
+        throwsA(anything),
+      );
+      expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+      expect(await db.select(db.securityPrices).get(), isEmpty);
+      expect(
+        (await db.select(db.securities).get()).every(
+          (s) => s.currentPrice == 100,
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+      'preserves basis and cash flows and freezes two intraday valuations',
+      () async {
+        await db
+            .into(db.transactions)
+            .insert(
+              TransactionInDB(
+                id: 'deposit',
+                categoryID: 'income',
+                date: first.add(const Duration(hours: 1)),
+                type: TransactionType.income,
+                accountID: accountId,
+                value: 10,
+                isHidden: false,
+              ),
+            );
+        await service.refreshPortfolio(
+          accountId,
+          fetchQuote: price,
+          clock: () => refresh,
+        );
+        await service.refreshPortfolio(
+          accountId,
+          clock: () => refresh.add(const Duration(milliseconds: 600)),
+          fetchQuote: (s) async =>
+              MarketQuote(symbol: s, currencyCode: 'USD', price: 90),
+        );
+
+        final snapshots = await service.getAccountSnapshots(accountId).first;
+        expect(snapshots.map((s) => s.savedValue), [760, 564, null]);
+        expect(snapshots.first.cash, 130);
+        expect(
+          snapshots.first.positions.map((p) => p.avgCostPrice),
+          unorderedEquals([100, 40]),
+        );
+        expect((await db.select(db.securityPrices).get()).length, 2);
+        expect(
+          await service
+              .getSnapshotInvestmentContributions(
+                accountIds: [accountId],
+                minDate: first,
+                maxDate: DateTime(2027),
+                convertToPreferred: false,
+              )
+              .first,
+          0,
+        );
+
+        await service.deleteAccountSnapshot(snapshots.first.id, accountId);
+        expect(
+          (await service.getAccountSnapshots(accountId).first).first.savedValue,
+          564,
+        );
+        expect(
+          await db.customSelect('SELECT * FROM ferux_snapshot_prices').get(),
+          hasLength(2),
+        );
+      },
+    );
+
+    test('one bad quote leaves all prices and snapshots untouched', () async {
+      for (final invalid in [
+        null,
+        const MarketQuote(symbol: 'BBB.ME', currencyCode: 'USD', price: 0),
+        const MarketQuote(symbol: 'BBB.ME', currencyCode: 'RUB', price: 27),
+        const MarketQuote(symbol: 'OTHER', currencyCode: 'USD', price: 27),
+      ]) {
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            clock: () => refresh,
+            fetchQuote: (s) async => s == 'AAA' ? await price(s) : invalid,
+          ),
+          throwsA(isA<MissingPortfolioPrices>()),
+        );
+      }
+      expect(await db.select(db.securityPrices).get(), isEmpty);
+      expect(
+        (await db.select(db.securities).get()).every(
+          (s) => s.currentPrice == 100,
+        ),
+        isTrue,
+      );
+      expect(await db.select(db.accountSnapshots).get(), hasLength(1));
+    });
+
+    test(
+      'security edit during network request invalidates stale response',
+      () async {
+        await expectLater(
+          service.refreshPortfolio(
+            accountId,
+            clock: () => refresh,
+            fetchQuote: (s) async {
+              if (s == 'AAA') {
+                await (db.update(db.securities)..where((t) => t.id.equals(s)))
+                    .write(const SecuritiesCompanion(ticker: Value('NEW')));
+              }
+              return price(s);
+            },
+          ),
+          throwsA(isA<PortfolioChanged>()),
+        );
+        expect(await db.select(db.securityPrices).get(), isEmpty);
+      },
+    );
   });
 
   group('portfolio snapshots', () {

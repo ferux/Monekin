@@ -14,6 +14,7 @@ import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/tags/tag.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/styles/borders.dart';
 import 'package:monekin/core/presentation/widgets/csv_file_picker_dropzone.dart';
 import 'package:monekin/core/presentation/widgets/dynamic_selector_modal.dart';
@@ -26,7 +27,6 @@ import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/services/csv_import/csv_import_mapping.dart';
 import 'package:monekin/core/services/csv_import/csv_import_templates.dart';
 import 'package:monekin/core/services/csv_import/csv_transaction_parser.dart';
-import 'package:monekin/core/utils/logger.dart';
 import 'package:monekin/core/utils/open_external_url.dart';
 import 'package:monekin/core/utils/unique_app_widgets_keys.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
@@ -90,6 +90,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
   CsvParseResult? parseResult;
   Future<CsvImportPreview>? _preview;
   final _accountMappings = <CsvAccountReference, String>{};
+  final _paymentMappings = <CsvAccountReference, String>{};
 
   CsvImportDefaults get _defaults => CsvImportDefaults(
     category: defaultCategory!,
@@ -244,6 +245,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       if (stage == _ImportStage.columns) {
         parseResult = CsvTransactionParser(mapping).parse(rows);
         _accountMappings.clear();
+        _paymentMappings.clear();
         _refreshPreview();
       }
 
@@ -256,12 +258,21 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       parseResult!.transactions,
       _defaults,
       accountMappings: Map.of(_accountMappings),
+      paymentMappings: Map.of(_paymentMappings),
     );
   }
 
   void _mapAccount(CsvAccountReference reference, String accountId) {
     setState(() {
       _accountMappings[reference] = accountId;
+      _paymentMappings.remove(reference);
+      _refreshPreview();
+    });
+  }
+
+  void _mapPayments(CsvAccountReference reference, String accountId) {
+    setState(() {
+      _paymentMappings[reference] = accountId;
       _refreshPreview();
     });
   }
@@ -275,6 +286,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
         parseResult!.transactions,
         _defaults,
         accountMappings: Map.of(_accountMappings),
+        paymentMappings: Map.of(_paymentMappings),
       );
 
       loadingOverlay.hide();
@@ -285,16 +297,17 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
       MonekinSnackbar.success(
         SnackbarParams(t.backup.import.manual_import.success(x: inserted)),
       );
-    } on CsvAccountMappingRequired {
+    } catch (error) {
       loadingOverlay.hide();
       if (!mounted) return;
 
-      setState(_refreshPreview);
-    } catch (e) {
-      Logger.printDebug(e);
-      loadingOverlay.hide();
+      if (error is CsvMissingTransferCredit ||
+          error is CsvAccountMappingRequired) {
+        setState(_refreshPreview);
+        return;
+      }
 
-      MonekinSnackbar.error(SnackbarParams.fromError(e));
+      MonekinSnackbar.error(transactionWriteError(t, error));
     }
   }
 
@@ -330,8 +343,7 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
                   builder: (context, snapshot) {
                     final canImport =
                         snapshot.connectionState == ConnectionState.done &&
-                        snapshot.data?.requiresAccountMapping == false &&
-                        (snapshot.data?.total ?? 0) > 0;
+                        snapshot.data?.canImport == true;
                     final enabled = isLast ? canImport : _canContinue;
 
                     return FilledButton.icon(
@@ -424,7 +436,9 @@ class _ImportCSVPageState extends State<ImportCSVPage> {
                     result: parseResult!,
                     preview: _preview!,
                     accountMappings: Map.of(_accountMappings),
+                    paymentMappings: Map.of(_paymentMappings),
                     onMapAccount: _mapAccount,
+                    onMapPayments: _mapPayments,
                   ),
                 },
               ),

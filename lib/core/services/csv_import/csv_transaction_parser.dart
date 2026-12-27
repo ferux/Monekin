@@ -394,9 +394,8 @@ class CsvTransactionParser {
           match.tx.accountName,
           toGroupName: match.tx.accountGroupName,
           toCurrency: match.tx.accountCurrency,
-          valueInDestiny: match.tx.amount == out.tx.amount
-              ? null
-              : match.tx.amount,
+          // A paired row supplies a credit even when the amounts match.
+          valueInDestiny: match.tx.amount,
         );
         paired[match.index] = null;
       }

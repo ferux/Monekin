@@ -2,13 +2,12 @@ import 'package:drift/drift.dart' as drift;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/core/database/app_db.dart';
-import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
-import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
 import 'package:monekin/core/routes/route_utils.dart';
@@ -160,26 +159,23 @@ Future<void> _payTransaction(
 
   final transactionService = TransactionService.instance;
 
-  if (transaction.recurrentInfo.isRecurrent) {
-    await transactionService.saveTransactionWithDetails(
-      transactionToPost,
-      isEdit: false,
-      tagIds: transaction.tags.map((tag) => tag.id).toList(),
-      purchaseReceipt: transaction.purchaseReceipt,
-    );
-  } else {
-    final transactionResult = await transactionService.updateTransaction(
-      transactionToPost,
-    );
-    if (transactionResult <= 0) return;
-  }
-
-  if (security != null &&
-      transaction.account.trackingMode == AccountTrackingMode.transactions) {
-    await HoldingService.instance.recomputeHolding(
-      accountId: transaction.accountID,
-      securityId: security.id,
-    );
+  try {
+    if (transaction.recurrentInfo.isRecurrent) {
+      await transactionService.saveTransactionWithDetails(
+        transactionToPost,
+        isEdit: false,
+        tagIds: transaction.tags.map((tag) => tag.id).toList(),
+        purchaseReceipt: transaction.purchaseReceipt,
+      );
+    } else {
+      final updated = await transactionService.updateTransaction(
+        transactionToPost,
+      );
+      if (updated <= 0) return;
+    }
+  } catch (error) {
+    MonekinSnackbar.error(transactionWriteError(t, error));
+    return;
   }
 
   // Recurring occurrences preserve the rule status; one-offs become stateless.

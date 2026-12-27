@@ -354,8 +354,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   Stream<({double endValue, double? startValue})> _watchAccountValues(
     Account account,
   ) {
-    final startDate = _dateRange.startDate;
-    final endDate = _dateRange.endDate;
+    final startDate = _dateRange.openingBalanceDate;
+    final endDate = _dateRange.closingBalanceDate;
 
     if (startDate == null) {
       return AccountService.instance
@@ -571,7 +571,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
     bool horizontalLayout = false,
   }) {
     final theme = Theme.of(context);
-    final endDate = _dateRange.endDate;
+    final endDate = _dateRange.closingBalanceDate;
 
     return StreamBuilder<
       ({double total, double market, double cost, int positions})

@@ -162,17 +162,16 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
   }
 
   void getExchangeRates() {
-    ExchangeRateService.instance
-        .getExchangeRatesOf(widget.currency.code)
-        .first
-        .then((value) {
-          setState(() {
-            _originalRates = value;
-            _currentRates = List.from(value);
-            _sortCurrentRatesNewestFirst();
-            _deletedRateIds.clear();
-          });
-        });
+    ExchangeRateService.instance.getExchangeRatesOf(_currency.code).first.then((
+      value,
+    ) {
+      setState(() {
+        _originalRates = value;
+        _currentRates = List.from(value);
+        _sortCurrentRatesNewestFirst();
+        _deletedRateIds.clear();
+      });
+    });
   }
 
   List<ExchangeRate>? _sortedRatesAsc() {
@@ -297,7 +296,13 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
 
     if (confirmed == true) {
       try {
-        await CurrencyService.instance.deleteCurrency(_currency.code);
+        final deleted = await CurrencyService.instance.deleteCurrency(
+          _currency.code,
+        );
+        if (deleted == 0) {
+          MonekinSnackbar.error(SnackbarParams(t.ferux_fx.currency_in_use));
+          return;
+        }
 
         MonekinSnackbar.success(
           SnackbarParams(t.currencies.currency_form.delete_success),
@@ -313,64 +318,48 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
   Future<void> saveChanges() async {
     final t = Translations.of(context);
 
-    // 1. Delete removed rates
-    if (_deletedRateIds.isNotEmpty) {
-      await Future.wait(
-        _deletedRateIds.map(
-          (id) => ExchangeRateService.instance.deleteExchangeRateById(id),
-        ),
+    final form = _currencyFormKey.currentState;
+    final updatedCurrency = form != null && form.hasChanged
+        ? _currency.copyWith(
+            code: form.code,
+            name: form.displayName,
+            symbol: form.symbol,
+            decimalPlaces: form.decimalPlaces,
+            type: form.currencyType.dbValue,
+          )
+        : null;
+
+    final rates = (_currentRates ?? <ExchangeRate>[]).where((rate) {
+      final original = _originalRates?.firstWhereOrNull((r) => r.id == rate.id);
+      return original == null ||
+          original.exchangeRate != rate.exchangeRate ||
+          original.date != rate.date;
+    }).toList();
+
+    final bool saved;
+    try {
+      saved = await CurrencyService.instance.saveCurrencyAndRates(
+        code: _currency.code,
+        currency: updatedCurrency,
+        removedIds: _deletedRateIds.toList(),
+        rates: rates,
       );
+    } catch (error) {
+      MonekinSnackbar.error(SnackbarParams.fromError(error));
+      return;
     }
 
-    // 2. Upsert modified or new rates
-    if (_currentRates != null) {
-      final ratesToUpsert = _currentRates!.where((rate) {
-        final original = _originalRates?.firstWhereOrNull(
-          (r) => r.id == rate.id,
-        );
-
-        if (original == null) return true;
-
-        return original.exchangeRate != rate.exchangeRate ||
-            original.date != rate.date;
-      });
-
-      if (ratesToUpsert.isNotEmpty) {
-        await Future.wait(
-          ratesToUpsert.map(
-            (rate) =>
-                ExchangeRateService.instance.insertOrUpdateExchangeRate(rate),
-          ),
-        );
-      }
+    if (!mounted) return;
+    if (!saved) {
+      MonekinSnackbar.error(SnackbarParams(t.ferux_fx.currency_edit_locked));
+      return;
     }
 
-    // 3. Save currency changes if any
-    final formState = _currencyFormKey.currentState;
-
-    if (formState?.hasChanged ?? false) {
-      final updatedCurrency = _currency.copyWith(
-        code: formState!.code,
-        name: formState.displayName,
-        symbol: formState.symbol,
-        decimalPlaces: formState.decimalPlaces,
-        type: formState.currencyType.dbValue,
+    if (updatedCurrency != null) {
+      setState(
+        () => _currency = Currency.fromDB(currencyInDB: updatedCurrency),
       );
-
-      await CurrencyService.instance.updateCurrency(
-        _currency.code,
-        updatedCurrency,
-      );
-
-      _currency =
-          await CurrencyService.instance
-              .getCurrencyByCode(updatedCurrency.code)
-              .first ??
-          _currency;
-
-      setState(() {});
     }
-
     MonekinSnackbar.success(
       SnackbarParams(t.currencies.currency_form.edit_success),
     );
@@ -381,7 +370,7 @@ class _ExchangeRateDetailsPageState extends State<ExchangeRateDetailsPage> {
     final newRate = await showExchangeRateFormDialog(
       context,
       ExchangeRateFormDialog(
-        currency: widget.currency,
+        currency: _currency,
         existingRateDates: [
           for (final rate in _currentRates ?? <ExchangeRate>[]) rate.date,
         ],

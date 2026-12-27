@@ -71,7 +71,7 @@ class TransactionFormSecurityTradeSection extends StatelessWidget {
                     }
                     if (!c.securityTradeIsBuy &&
                         available != null &&
-                        parsed > available + 1e-7) {
+                        !c.canSell(parsed)) {
                       return t.assets.holdings.not_enough_units;
                     }
                     return null;

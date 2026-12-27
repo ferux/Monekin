@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
+import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -14,6 +16,10 @@ import 'package:monekin/core/presentation/widgets/transaction_filter/transaction
 import 'package:rxdart/rxdart.dart';
 
 enum AccountDataFilter { income, expense, balance }
+
+class SnapshotCurrencyLocked implements Exception {
+  const SnapshotCurrencyLocked();
+}
 
 class AccountService {
   static final _cardEndingPattern = RegExp(r'^[0-9]{4}$');
@@ -37,6 +43,14 @@ class AccountService {
     });
   }
 
+  Selectable<bool> hasSnapshots(String accountId) => db
+      .customSelect(
+        'SELECT EXISTS(SELECT 1 FROM accountSnapshots WHERE accountID = ?) AS hasSnapshots',
+        variables: [Variable.withString(accountId)],
+        readsFrom: {db.accountSnapshots},
+      )
+      .map((row) => row.read<bool>('hasSnapshots'));
+
   Future<bool> updateAccount(AccountInDB account) {
     return db.transaction(() async {
       final currentAccount = await (db.select(
@@ -44,6 +58,11 @@ class AccountService {
       )..where((row) => row.id.equals(account.id))).getSingleOrNull();
 
       if (currentAccount == null) return false;
+
+      if (currentAccount.currencyId != account.currencyId &&
+          await hasSnapshots(account.id).getSingle()) {
+        throw const SnapshotCurrencyLocked();
+      }
 
       if (currentAccount.name != account.name ||
           currentAccount.groupName != account.groupName) {
@@ -271,6 +290,9 @@ class AccountService {
       AS $columnName ON $accountTableName.currencyId = $columnName.currencyCode
     ''';
 
+  DateTime _endOfToday() =>
+      DateTime.now().justDay(dayOffset: 1).balanceBeforeBoundary;
+
   /// The **cash** side of an account at [date] (defaults to now): its opening
   /// balance plus its ledger, with portfolio snapshots taking over from the
   /// ledger where they exist (see [_getSnapshotCashAdjustment]).
@@ -286,7 +308,7 @@ class AccountService {
     TransactionFilterSet trFilters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = false,
   }) {
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final statusFiltered = trFilters.copyWith(
       status: TransactionStatus.getStatusThatCountsForStats(trFilters.status),
@@ -310,6 +332,7 @@ class AccountService {
 
     final ledgerTx = TransactionService.instance.getTransactionsValueBalance(
       filters: baseFilter,
+      includeMaxDate: true,
       convertToPreferredCurrency: convertToPreferredCurrency,
       exchDate: date,
     );
@@ -361,7 +384,7 @@ class AccountService {
     TransactionFilterSet trFilters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = false,
   }) {
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final cash = getAccountCash(
       account: account,
@@ -436,7 +459,8 @@ class AccountService {
           },
           variables: [
             Variable.withDateTime(date),
-            if (convertToPreferredCurrency) Variable.withDateTime(date),
+            if (convertToPreferredCurrency)
+              Variable.withString(const DateTypeConverter().toSql(date)),
             if (accountIds != null)
               for (final id in accountIds) Variable.withString(id),
           ],
@@ -471,37 +495,15 @@ class AccountService {
     SELECT COALESCE(SUM(
       (
         acs.cash
-        - (CASE WHEN accounts.date > acs.date THEN 0 ELSE accounts.iniValue END)
-        - COALESCE(
-            (
-              SELECT SUM(
-                CASE
-                  WHEN t.type != 'T' THEN t.value
-                  WHEN t.accountID = accounts.id THEN -t.value
-                  ELSE COALESCE(t.valueInDestiny, t.value)
-                END
-              )
-              FROM transactions t
-              WHERE (t.status IS NULL OR t.status NOT IN ('V', 'P'))
-                AND t.intervalPeriod IS NULL
-                AND t.date <= acs.date
-                AND (
-                  t.accountID = accounts.id
-                  OR (t.type = 'T' AND t.receivingAccountID = accounts.id)
-                )
-            ),
-            0
-          )
+        - (CASE WHEN julianday(accounts.date) > julianday(acs.date) THEN 0 ELSE accounts.iniValue END)
+        - (${snapshotMovementsSql(account: 'accounts.id', through: 'acs.date')})
       )$rateFactor
     ), 0)
     AS adjustment
     FROM accounts
     JOIN accountSnapshots acs
       ON acs.accountID = accounts.id
-     AND acs.date = (
-           SELECT MAX(acs2.date) FROM accountSnapshots acs2
-            WHERE acs2.accountID = accounts.id AND acs2.date <= ?
-         )
+     AND acs.id = (${latestSnapshotIdSql('accounts.id', '?')})
     $rateJoin
     WHERE accounts.trackingMode = 'holdings'
       ${accountIdsCount != null ? 'AND accounts.id IN (${List.filled(accountIdsCount, '?').join(', ')})' : ''}
@@ -533,7 +535,7 @@ class AccountService {
       return Stream.value(0.0);
     }
 
-    date ??= DateTime.now().justDay(dayOffset: 1);
+    date ??= _endOfToday();
 
     final hasAccountFilter = accountIds != null;
 
@@ -543,7 +545,7 @@ class AccountService {
           """
           SELECT COALESCE(
             SUM(
-              CASE WHEN accounts.date > ? THEN 0
+              CASE WHEN julianday(accounts.date) > julianday(?) THEN 0
               ELSE accounts.iniValue 
                 ${convertToPreferredCurrency ? ' * COALESCE(excRate.exchangeRate, 1)' : ''} 
               END
@@ -561,7 +563,8 @@ class AccountService {
           },
           variables: [
             Variable.withDateTime(date),
-            if (convertToPreferredCurrency) Variable.withDateTime(date),
+            if (convertToPreferredCurrency)
+              Variable.withString(const DateTypeConverter().toSql(date)),
             if (accountIds != null)
               for (final id in accountIds) Variable.withString(id),
           ],
@@ -581,6 +584,7 @@ class AccountService {
 
     final allAccountsTransactionsBalance = TransactionService.instance
         .getTransactionsValueBalance(
+          includeMaxDate: true,
           filters: statusFiltered.copyWith(
             maxDate: date,
             accountsIDs: accountIds,
@@ -619,8 +623,8 @@ class AccountService {
   /// If the starting balance is zero (or numerically near zero), returns `0.0`
   /// when the ending balance is also near zero, otherwise `double.nan`.
   ///
-  /// If [endDate] is null it defaults to now. If [startDate] is null it defaults
-  /// to the earliest opening date among [accounts].
+  /// The period includes [startDate] and excludes [endDate]. Without dates,
+  /// compare the earliest opening balance with the end of today.
   ///
   /// [trFilters] is applied except [TransactionFilterSet.accountsIDs], which is
   /// overwritten from [accounts].
@@ -633,8 +637,9 @@ class AccountService {
   }) {
     if (accounts.isEmpty) return Stream.value(0);
 
-    endDate ??= DateTime.now().justDay(dayOffset: 1);
-    startDate ??= accounts.map((e) => e.date).min;
+    final opening =
+        startDate?.balanceBeforeBoundary ?? accounts.map((e) => e.date).min;
+    final closing = endDate?.balanceBeforeBoundary ?? _endOfToday();
 
     final Iterable<String> accountIds = accounts.map((e) => e.id);
 
@@ -644,14 +649,14 @@ class AccountService {
 
     final accountsBalanceStartPeriod = getAccountsMoney(
       accountIds: accountIds,
-      date: startDate,
+      date: opening,
       trFilters: overwrittenFilters,
       convertToPreferredCurrency: convertToPreferredCurrency,
     );
 
     final accountsBalanceEndPeriod = getAccountsMoney(
       accountIds: accountIds,
-      date: endDate,
+      date: closing,
       trFilters: overwrittenFilters,
       convertToPreferredCurrency: convertToPreferredCurrency,
     );

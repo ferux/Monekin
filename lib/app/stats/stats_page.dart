@@ -311,7 +311,8 @@ class _StatsPageState extends State<StatsPage>
                               ),
                               body: PortfolioCompositionCard(
                                 date:
-                                    dateRangeService.endDate ?? DateTime.now(),
+                                    dateRangeService.closingBalanceDate ??
+                                    DateTime.now(),
                                 filters: filters,
                               ),
                             ),
@@ -321,7 +322,8 @@ class _StatsPageState extends State<StatsPage>
                               bodyPadding: const EdgeInsets.all(16),
                               body: PortfolioTreemapCard(
                                 date:
-                                    dateRangeService.endDate ?? DateTime.now(),
+                                    dateRangeService.closingBalanceDate ??
+                                    DateTime.now(),
                                 filters: filters,
                               ),
                             ),
@@ -347,7 +349,9 @@ class _StatsPageState extends State<StatsPage>
                               ),
                             ),
                             AllAccountBalancePage(
-                              date: dateRangeService.endDate ?? DateTime.now(),
+                              date:
+                                  dateRangeService.closingBalanceDate ??
+                                  DateTime.now(),
                               filters: filters,
                             ),
                           ],

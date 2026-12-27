@@ -10,6 +10,7 @@ import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/recurrency_data.dart';
 import 'package:monekin/core/models/transaction/rule_recurrent_limit.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
+import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 import 'next_pay_status.enum.dart';
@@ -86,6 +87,37 @@ class MoneyTransaction extends TransactionInDB {
   bool get isTransfer => type.isTransfer;
   bool get isIncomeOrExpense => type.isIncomeOrExpense;
   bool get isInvestment => type.isInvestment;
+
+  /// Older transfers can omit the credit when the two amounts were equal.
+  /// The ledger uses the debit in that case, even across currencies.
+  double? get transferCredit {
+    final destination = receivingAccount;
+    if (!isTransfer || destination == null) return null;
+    if (destination.currencyId == account.currencyId) return valueInDestiny;
+    return valueInDestiny ?? value;
+  }
+
+  TransactionExchange? get exchange {
+    final destination = receivingAccount;
+    if (isTransfer && destination != null) {
+      return TransactionExchange.between(
+        source: account.currency,
+        sent: value,
+        destination: destination.currency,
+        received: transferCredit,
+      );
+    }
+
+    final receipt = purchaseReceipt;
+    if (receipt == null || receipt.estimatedCharge) return null;
+
+    return TransactionExchange.between(
+      source: receipt.currency,
+      sent: receipt.amount,
+      destination: account.currency,
+      received: value.abs(),
+    );
+  }
 
   /// Display the title of the transaction, or the category in case the title is not specified for this transaction
   String displayName(BuildContext context) {

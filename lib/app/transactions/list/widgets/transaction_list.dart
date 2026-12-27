@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_date_separator.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_tile.dart';
+import 'package:monekin/app/transactions/widgets/transaction_group.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
@@ -57,6 +60,53 @@ class TransactionListComponent extends StatefulWidget {
 class TransactionListComponentState extends State<TransactionListComponent> {
   late ScrollController listScrollController;
   int currentPage = 1;
+  final _collapsed = <String>{};
+  bool _returningFromHistory = false;
+
+  Widget _buildRow(TransactionRow row) {
+    final id = row.transaction.id;
+    return StatefulBuilder(
+      key: ValueKey(id),
+      builder: (context, update) => LinkedLedgerRow(
+        row: row,
+        tile: buildTile,
+        filtered: widget.filters.hasFilter,
+        collapsed: _collapsed.contains(id),
+        toggle: () {
+          update(() {
+            if (!_collapsed.remove(id)) _collapsed.add(id);
+          });
+          if (_collapsed.contains(id)) _fillViewport();
+        },
+      ),
+    );
+  }
+
+  int _loadedCount = 0;
+  bool _checkingViewport = false;
+  bool get _hasFullPage =>
+      widget.limit > 0 && _loadedCount >= widget.limit * currentPage;
+
+  // A collapsed group can consume several full pages of transactions.
+  void _pageLoaded(List<TransactionRow> rows) {
+    _loadedCount = rows.fold<int>(
+      0,
+      (count, row) => count + 1 + (row.group?.nestedIds.length ?? 0),
+    );
+    if (_collapsed.isNotEmpty) _fillViewport();
+  }
+
+  void _fillViewport() {
+    if (!widget.isScrollable || _checkingViewport || !_hasFullPage) return;
+    _checkingViewport = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingViewport = false;
+      if (!mounted || !listScrollController.hasClients) return;
+      if (_hasFullPage && listScrollController.position.maxScrollExtent == 0) {
+        setState(() => currentPage++);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -64,22 +114,21 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
     listScrollController = widget.scrollController ?? ScrollController();
 
-    listScrollController.addListener(() {
-      final scrollPosition = listScrollController.position;
+    listScrollController.addListener(_loadMore);
+  }
 
-      if (listScrollController.offset >= scrollPosition.maxScrollExtent &&
-          !scrollPosition.outOfRange) {
-        currentPage += 1;
-
-        if (mounted) {
-          setState(() {});
-        }
-      }
-    });
+  void _loadMore() {
+    final position = listScrollController.position;
+    if (_hasFullPage &&
+        position.pixels >= position.maxScrollExtent &&
+        !position.outOfRange) {
+      setState(() => currentPage++);
+    }
   }
 
   @override
   void dispose() {
+    listScrollController.removeListener(_loadMore);
     if (widget.scrollController == null) {
       listScrollController.dispose();
     }
@@ -104,12 +153,19 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   Widget build(BuildContext context) {
     if (!widget.isScrollable || !widget.separateUpcoming) {
       return StreamBuilder(
-        stream: TransactionService.instance.getTransactions(
-          filters: widget.filters,
-          limit: widget.limit * currentPage,
-          orderBy: widget.orderBy,
-        ),
+        stream: TransactionService.instance
+            .getTransactions(
+              filters: widget.filters,
+              limit: widget.limit * currentPage,
+              orderBy: widget.orderBy,
+            )
+            .asyncMap(TransactionService.instance.rowsWithLinks),
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(Translations.of(context).ferux_links.load_error),
+            );
+          }
           if (!snapshot.hasData) {
             return widget.onLoading;
           }
@@ -124,36 +180,57 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     }
 
     return StreamBuilder(
-      stream: Rx.combineLatest2(
-        TransactionService.instance.getTransactionsBySettlement(
-          settled: false,
-          filters: widget.filters,
-        ),
-        TransactionService.instance.getTransactionsBySettlement(
-          settled: true,
-          filters: widget.filters,
-          orderBy: widget.orderBy,
-          limit: widget.limit * currentPage,
-        ),
-        (upcoming, settled) => (upcoming: upcoming, settled: settled),
-      ),
+      stream:
+          Rx.combineLatest2(
+            TransactionService.instance.getTransactionsBySettlement(
+              settled: false,
+              filters: widget.filters,
+            ),
+            TransactionService.instance.getTransactionsBySettlement(
+              settled: true,
+              filters: widget.filters,
+              orderBy: widget.orderBy,
+              limit: widget.limit * currentPage,
+            ),
+            (upcoming, settled) => (upcoming: upcoming, settled: settled),
+          ).asyncMap(
+            (page) async => (
+              upcoming: await TransactionService.instance.rowsWithLinks(
+                page.upcoming,
+              ),
+              settled: await TransactionService.instance.rowsWithLinks(
+                page.settled,
+              ),
+              count: page.upcoming.length,
+            ),
+          ),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Text(Translations.of(context).ferux_links.load_error),
+          );
+        }
         if (!snapshot.hasData) {
           return widget.onLoading;
         }
 
-        final (:upcoming, :settled) = snapshot.data!;
+        final (:upcoming, :settled, :count) = snapshot.data!;
 
         if (upcoming.isEmpty && settled.isEmpty) {
           return widget.onEmptyList;
         }
 
-        return buildSplittedList(upcoming: upcoming, settled: settled);
+        return buildSplittedList(
+          upcoming: upcoming,
+          settled: settled,
+          upcomingCount: count,
+        );
       },
     );
   }
 
-  Widget buildFlatList(List<MoneyTransaction> transactions) {
+  Widget buildFlatList(List<TransactionRow> transactions) {
+    _pageLoaded(transactions);
     return ListView.separated(
       physics: widget.isScrollable
           ? null
@@ -168,12 +245,12 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
           return TransactionListDateSeparator(
             filters: widget.filters,
-            date: transactions[0].date,
+            date: transactions[0].transaction.date,
           );
         }
 
         final transaction = transactions[index - 1];
-        return buildTile(transaction);
+        return _buildRow(transaction);
       },
       separatorBuilder: (context, index) {
         if (index == 0 || index >= transactions.length) {
@@ -183,8 +260,8 @@ class TransactionListComponentState extends State<TransactionListComponent> {
         if (!widget.showGroupDivider ||
             index >= 1 &&
                 DateUtils.isSameDay(
-                  transactions[index - 1].date,
-                  transactions[index].date,
+                  transactions[index - 1].transaction.date,
+                  transactions[index].transaction.date,
                 )) {
           // Separator between transactions in the same group
           return const SizedBox.shrink();
@@ -192,7 +269,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
 
         return TransactionListDateSeparator(
           filters: widget.filters,
-          date: transactions[index].date,
+          date: transactions[index].transaction.date,
         );
       },
     );
@@ -205,15 +282,17 @@ class TransactionListComponentState extends State<TransactionListComponent> {
   /// [upcoming] must be sorted oldest-first: within a sliver placed before the
   /// anchor, the child at index 0 is the one laid out closest to it.
   Widget buildSplittedList({
-    required List<MoneyTransaction> upcoming,
-    required List<MoneyTransaction> settled,
+    required List<TransactionRow> upcoming,
+    required List<TransactionRow> settled,
+    required int upcomingCount,
   }) {
     const centerKey = ValueKey('center-list');
+    _pageLoaded(settled);
 
-    return CustomScrollView(
+    final list = CustomScrollView(
       controller: listScrollController,
       center: centerKey,
-      physics: const BouncingScrollPhysics(),
+      physics: _UpcomingScrollPhysics(() => _returningFromHistory),
       slivers: [
         if (upcoming.isNotEmpty)
           SliverPadding(
@@ -222,14 +301,14 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                 : EdgeInsets.zero,
             sliver: SliverList(
               delegate: SliverChildBuilderDelegate((context, index) {
-                final transaction = upcoming[index];
+                final transaction = upcoming[index].transaction;
 
                 bool showHeader = false;
                 if (widget.showGroupDivider) {
                   if (index == upcoming.length - 1) {
                     showHeader = true;
                   } else {
-                    final nextTransaction = upcoming[index + 1];
+                    final nextTransaction = upcoming[index + 1].transaction;
                     if (!DateUtils.isSameDay(
                       transaction.date,
                       nextTransaction.date,
@@ -247,7 +326,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                         filters: widget.filters,
                         date: transaction.date,
                       ),
-                    Opacity(opacity: 0.5, child: buildTile(transaction)),
+                    Opacity(opacity: 0.5, child: _buildRow(upcoming[index])),
                   ],
                 );
               }, childCount: upcoming.length),
@@ -262,21 +341,24 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             delegate: SliverChildBuilderDelegate((context, index) {
               if (upcoming.isNotEmpty) {
                 if (index == 0) {
-                  return _UpcomingTransactionsBanner(count: upcoming.length);
+                  return _UpcomingTransactionsBanner(
+                    count: upcomingCount,
+                    bottomPadding: widget.listPadding?.bottom ?? 0,
+                  );
                 }
                 index = index - 1;
               }
 
               if (index >= settled.length) return null;
 
-              final transaction = settled[index];
+              final transaction = settled[index].transaction;
 
               bool showHeader = false;
               if (widget.showGroupDivider) {
                 if (index == 0) {
                   showHeader = true;
                 } else {
-                  final prevTransaction = settled[index - 1];
+                  final prevTransaction = settled[index - 1].transaction;
                   if (!DateUtils.isSameDay(
                     transaction.date,
                     prevTransaction.date,
@@ -294,7 +376,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
                       filters: widget.filters,
                       date: transaction.date,
                     ),
-                  buildTile(transaction),
+                  _buildRow(settled[index]),
                 ],
               );
             }, childCount: settled.length + (upcoming.isNotEmpty ? 1 : 0)),
@@ -302,43 +384,141 @@ class TransactionListComponentState extends State<TransactionListComponent> {
         ),
       ],
     );
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth != 0) return false;
+
+        // A drag and its fling share one scroll start. Only the next gesture
+        // at the anchor can reveal the sliver above it.
+        if (notification is ScrollStartNotification) {
+          _returningFromHistory =
+              notification.dragDetails != null &&
+              notification.metrics.pixels > 0;
+        } else if (notification is ScrollUpdateNotification &&
+            notification.dragDetails != null &&
+            notification.metrics.pixels > 0) {
+          _returningFromHistory = true;
+        }
+        return false;
+      },
+      child: list,
+    );
+  }
+}
+
+class _UpcomingScrollPhysics extends BouncingScrollPhysics {
+  const _UpcomingScrollPhysics(this.returningFromHistory, {super.parent});
+
+  final bool Function() returningFromHistory;
+
+  @override
+  _UpcomingScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _UpcomingScrollPhysics(
+        returningFromHistory,
+        parent: buildParent(ancestor),
+      );
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    if (position.minScrollExtent < 0 &&
+        position.pixels >= 0 &&
+        value < 0 &&
+        returningFromHistory()) {
+      return value;
+    }
+
+    return super.applyBoundaryConditions(position, value);
   }
 }
 
 class _UpcomingTransactionsBanner extends StatelessWidget {
-  const _UpcomingTransactionsBanner({required this.count});
+  const _UpcomingTransactionsBanner({
+    required this.count,
+    required this.bottomPadding,
+  });
 
   final int count;
+  final double bottomPadding;
+
+  Future<void> _toggleUpcoming(
+    BuildContext context,
+    ScrollPosition position,
+  ) async {
+    // Keep the entire tap target above the floating action button, even
+    // when the upcoming section is taller than the viewport.
+    final available = math.max(
+      0.0,
+      position.viewportDimension - context.size!.height - bottomPadding,
+    );
+    final target = position.pixels < 0
+        ? 0.0
+        : math.max(position.minScrollExtent, -available);
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      position.jumpTo(target);
+      return;
+    }
+
+    await position.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = Translations.of(context);
+    final position = Scrollable.of(context).position;
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
 
-    final arrowUpIcon = Icon(
-      Icons.keyboard_arrow_up_rounded,
-      size: 16,
-      color: Theme.of(context).colorScheme.primary,
-    );
+    return ListenableBuilder(
+      listenable: position,
+      child: Text(
+        t.transaction.list.upcoming(n: count),
+        textAlign: TextAlign.center,
+        style: theme.textTheme.labelLarge?.copyWith(color: primary),
+      ),
+      builder: (_, label) {
+        final expanded = position.pixels < 0;
+        final arrow = Icon(
+          expanded
+              ? Icons.keyboard_arrow_down_rounded
+              : Icons.keyboard_arrow_up_rounded,
+          size: 16,
+          color: primary,
+        );
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      margin: const EdgeInsets.only(top: 2),
-      color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          arrowUpIcon,
-          const Spacer(),
-          Text(
-            t.transaction.list.upcoming(n: count),
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              color: Theme.of(context).colorScheme.primary,
+        return Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Semantics(
+            button: true,
+            expanded: expanded,
+            child: Material(
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.3),
+              child: InkWell(
+                onTap: () => _toggleUpcoming(context, position),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      arrow,
+                      Expanded(child: label!),
+                      arrow,
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
-          const Spacer(),
-          arrowUpIcon,
-        ],
-      ),
+        );
+      },
     );
   }
 }

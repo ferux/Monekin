@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/list/widgets/transaction_list_tile.dart';
+import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/backup/csv_import_service.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
@@ -18,12 +19,49 @@ class CsvImportReview extends StatelessWidget {
     required this.preview,
     required this.accountMappings,
     required this.onMapAccount,
+    required this.paymentMappings,
+    required this.onMapPayments,
   });
 
   final CsvParseResult result;
   final Future<CsvImportPreview> preview;
   final Map<CsvAccountReference, String> accountMappings;
   final void Function(CsvAccountReference, String) onMapAccount;
+  final Map<CsvAccountReference, String> paymentMappings;
+  final void Function(CsvAccountReference, String) onMapPayments;
+
+  Widget _accountField(
+    MapEntry<CsvAccountReference, List<AccountInDB>> choice, {
+    required String label,
+    required bool payments,
+  }) {
+    final selected = (payments ? paymentMappings : accountMappings)[choice.key];
+    final onChanged = payments ? onMapPayments : onMapAccount;
+
+    return DropdownButtonFormField<String>(
+      key: ValueKey((choice.key, payments, selected)),
+      initialValue: choice.value.any((account) => account.id == selected)
+          ? selected
+          : null,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: label),
+      items: [
+        for (final account in choice.value)
+          DropdownMenuItem(
+            value: account.id,
+            child: Text(
+              account.groupName?.isNotEmpty == true
+                  ? '${account.groupName} · ${account.shortName} (${account.name})'
+                  : account.name,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: (id) {
+        if (id != null) onChanged(choice.key, id);
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -98,45 +136,62 @@ class CsvImportReview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (final choice in preview.accountChoices.entries) ...[
-                  if (choice.value.isEmpty)
+                  if (preview.transferAccounts.contains(choice.key))
+                    InlineInfoCard(
+                      text: choice.value.isEmpty
+                          ? translations.ferux_accounts.csv_no_transfer_account(
+                              name: choice.key.name,
+                            )
+                          : translations.ferux_accounts.csv_transfer_account(
+                              name: choice.key.name,
+                            ),
+                      mode: InlineInfoCardMode.warn,
+                    )
+                  else if (choice.value.isEmpty)
                     InlineInfoCard(
                       text: translations.ferux_accounts.csv_name_conflict(
                         name: choice.key.name,
                       ),
                       mode: InlineInfoCardMode.warn,
-                    )
-                  else
-                    DropdownButtonFormField<String>(
-                      key: ValueKey((choice.key, accountMappings[choice.key])),
-                      initialValue:
-                          choice.value.any(
-                            (account) =>
-                                account.id == accountMappings[choice.key],
-                          )
-                          ? accountMappings[choice.key]
-                          : null,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: translations.ferux_accounts.csv_map_account(
-                          name: choice.key.name,
-                        ),
-                      ),
-                      items: [
-                        for (final account in choice.value)
-                          DropdownMenuItem(
-                            value: account.id,
-                            child: Text(
-                              account.groupName?.isNotEmpty == true
-                                  ? '${account.groupName} · ${account.shortName} (${account.name})'
-                                  : account.name,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: (id) {
-                        if (id != null) onMapAccount(choice.key, id);
-                      },
                     ),
+                  if (choice.value.isNotEmpty)
+                    _accountField(
+                      choice,
+                      label: translations.ferux_accounts.csv_map_account(
+                        name: choice.key.name,
+                      ),
+                      payments: false,
+                    ),
+                  const SizedBox(height: 8),
+                ],
+                for (final choice in preview.paymentChoices.entries) ...[
+                  InlineInfoCard(
+                    text: choice.value.isEmpty
+                        ? translations.ferux_accounts.csv_no_payment_account(
+                            name: choice.key.name,
+                          )
+                        : translations.ferux_accounts.csv_payment_account(
+                            name: choice.key.name,
+                          ),
+                    mode: InlineInfoCardMode.warn,
+                  ),
+                  if (choice.value.isNotEmpty)
+                    _accountField(
+                      choice,
+                      label: translations.ferux_accounts.csv_payments(
+                        name: choice.key.name,
+                      ),
+                      payments: true,
+                    ),
+                  const SizedBox(height: 8),
+                ],
+                if (preview.missingTransferCredits > 0) ...[
+                  InlineInfoCard(
+                    text: translations.ferux_accounts.csv_missing_credit(
+                      count: preview.missingTransferCredits,
+                    ),
+                    mode: InlineInfoCardMode.warn,
+                  ),
                   const SizedBox(height: 8),
                 ],
                 if (preview.newAccountNames.isNotEmpty) ...[

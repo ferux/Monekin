@@ -19,6 +19,7 @@ class TransactionFormPage extends StatefulWidget {
     this.expensePrefill,
     this.toAccount,
     this.transactionToEdit,
+    this.parentTransaction,
     this.linkedDebt,
     this.security,
     this.isSell = false,
@@ -26,6 +27,7 @@ class TransactionFormPage extends StatefulWidget {
 
   final TransactionType? mode;
   final MoneyTransaction? transactionToEdit;
+  final MoneyTransaction? parentTransaction;
   final Account? fromAccount;
   final ExpensePrefill? expensePrefill;
   final Account? toAccount;
@@ -49,6 +51,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     _controller = TransactionFormController(
       mode: widget.mode,
       transactionToEdit: widget.transactionToEdit,
+      parentTransaction: widget.parentTransaction,
       fromAccount: widget.fromAccount,
       expensePrefill: widget.expensePrefill,
       toAccount: widget.toAccount,

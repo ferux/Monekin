@@ -1,9 +1,12 @@
 import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/material.dart' show DateUtils;
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
+import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
+import 'package:monekin/core/database/utils/converters/date_converters.dart';
 import 'package:monekin/core/database/utils/drift_utils.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/currency/currency.dart';
@@ -14,6 +17,8 @@ import 'package:monekin/core/presentation/widgets/transaction_filter/transaction
 import 'package:rxdart/rxdart.dart';
 
 import '../../../models/transaction/transaction_type.enum.dart';
+
+part 'transaction_links.dart';
 
 class TransactionQueryStatResult {
   int numberOfRes;
@@ -36,35 +41,221 @@ typedef TransactionQueryOrderBy =
       Categories,
     );
 
+class MissingTransactionException implements Exception {
+  const MissingTransactionException();
+}
+
+class InvalidTransactionCategoryException implements Exception {
+  const InvalidTransactionCategoryException();
+}
+
+typedef _TradePosition = ({String accountId, String securityId});
+typedef _PositionShortfalls = Map<_TradePosition, Map<String, double>>;
+
 class TransactionService {
   final AppDB db;
 
-  TransactionService._(this.db);
+  TransactionService._(this.db)
+    : _rates = ExchangeRateService.instance,
+      _holdings = HoldingService.instance;
+  final HoldingService _holdings;
+  final ExchangeRateService _rates;
   static final TransactionService instance = TransactionService._(
     AppDB.instance,
   );
 
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
-  TransactionService.forTesting(this.db);
+  TransactionService.forTesting(this.db)
+    : _rates = ExchangeRateService.forTesting(db),
+      _holdings = HoldingService.forTesting(db);
 
-  Future<int> insertTransaction(TransactionInDB transaction) async {
-    final toReturn = await db.into(db.transactions).insert(transaction);
+  Future<TransactionInDB?> _storedTransaction(String id) => (db.select(
+    db.transactions,
+  )..where((row) => row.id.equals(id))).getSingleOrNull();
 
-    // To update the getAccountsData() function results
-    // TODO: Check why we need this. The function already listen to changes in the transactions table
-    db.markTablesUpdated([db.accounts]);
-    return toReturn;
+  /// Capture the pre-edit state once, before the first write to each pair.
+  Future<void> _rememberPosition(
+    _PositionShortfalls positions,
+    TransactionInDB? row,
+  ) async {
+    if (row == null || !row.type.isInvestment) return;
+    final securityId = row.securityID;
+    if (securityId == null) return;
+
+    final key = (accountId: row.accountID, securityId: securityId);
+    if (positions.containsKey(key)) return;
+    positions[key] = await _holdings.saleShortfalls(row.accountID, securityId);
   }
 
-  Future<int> updateTransaction(TransactionInDB transaction) async {
-    final toReturn = await db.update(db.transactions).replace(transaction);
+  Future<void> _refreshPositions(_PositionShortfalls positions) async {
+    if (positions.isEmpty) return;
 
-    // To update the getAccountsData() function results
-    // TODO: Check why we need this. The function already listen to changes in the transactions table
+    // Validate posted sales in both modes. Only ledger accounts derive their
+    // visible positions from trades. Other accounts mirror a saved snapshot.
+    final accountIds = positions.keys.map((p) => p.accountId).toSet();
+    final accounts =
+        await (db.select(db.accounts)..where(
+              (account) =>
+                  account.id.isIn(accountIds) &
+                  account.trackingMode.equalsValue(
+                    AccountTrackingMode.transactions,
+                  ),
+            ))
+            .get();
+    final ledgerAccounts = accounts.map((a) => a.id).toSet();
+
+    for (final entry in positions.entries) {
+      final position = entry.key;
+      await _holdings.recomputeHolding(
+        accountId: position.accountId,
+        securityId: position.securityId,
+        previousShortfalls: entry.value,
+        updateHolding: ledgerAccounts.contains(position.accountId),
+      );
+    }
+  }
+
+  Future<int> insertTransaction(TransactionInDB transaction) =>
+      db.transaction(() => _writeTransaction(transaction, isEdit: false));
+
+  Future<int> updateTransaction(TransactionInDB transaction) =>
+      db.transaction(() => _writeTransaction(transaction, isEdit: true));
+
+  Future<void> updateTransactions(Iterable<TransactionInDB> transactions) {
+    return db.transaction(() async {
+      final positions = _PositionShortfalls();
+      for (final row in transactions) {
+        if (row.categoryID != null && !row.type.isIncomeOrExpense) {
+          throw const InvalidTransactionCategoryException();
+        }
+
+        final updated = await _writeTransaction(
+          row,
+          isEdit: true,
+          batchPositions: positions,
+        );
+        if (updated == 0) throw const MissingTransactionException();
+      }
+
+      await _refreshPositions(positions);
+    });
+  }
+
+  Future<int> updateStatus(String id, TransactionStatus? status) {
+    return db.transaction(() async {
+      final current = await _storedTransaction(id);
+      if (current == null) return 0;
+
+      return _writeTransaction(
+        current.copyWith(status: Value(status)),
+        isEdit: true,
+        previous: current,
+      );
+    });
+  }
+
+  /// An account may become savings after a transaction was recorded.
+  /// Allow cancelling a pending item or editing historical metadata, while
+  /// preventing a new posting or a change to an existing debit or credit.
+  bool _canKeepSavingsEntry(TransactionInDB? old, TransactionInDB next) {
+    if (old == null ||
+        old.accountID != next.accountID ||
+        old.type != next.type ||
+        old.value != next.value) {
+      return false;
+    }
+
+    if (next.status == TransactionStatus.voided) return true;
+    if (old.intervalPeriod != null && next.intervalPeriod != null) return true;
+    return old.date.isAtSameMomentAs(next.date) &&
+        old.intervalPeriod == next.intervalPeriod &&
+        old.status == next.status;
+  }
+
+  static bool _isPostedTrade(TransactionInDB row) =>
+      row.type.isInvestment &&
+      row.securityID != null &&
+      row.intervalPeriod == null &&
+      row.status != TransactionStatus.pending &&
+      row.status != TransactionStatus.voided;
+
+  Future<void> _validateTradePosting(
+    TransactionInDB? previous,
+    TransactionInDB next,
+  ) async {
+    if (!_isPostedTrade(next)) return;
+
+    // A correction to an existing trade keeps its account, instrument and
+    // direction. Accepting a pending occurrence always posts a new cash flow.
+    final wasPosted =
+        previous != null &&
+        _isPostedTrade(previous) &&
+        previous.accountID == next.accountID &&
+        previous.securityID == next.securityID &&
+        previous.quantity?.sign == next.quantity?.sign;
+    await _holdings.validateTradePosting(
+      next.accountID,
+      next.date,
+      previouslyPostedAt: wasPosted ? previous.date : null,
+    );
+  }
+
+  Future<int> _writeTransaction(
+    TransactionInDB transaction, {
+    required bool isEdit,
+    PurchaseReceipt? purchaseReceipt,
+    _PositionShortfalls? batchPositions,
+    TransactionInDB? previous,
+  }) async {
+    if (isEdit) {
+      previous ??= await _storedTransaction(transaction.id);
+      if (previous == null) return 0;
+    }
+
+    await _validateTradePosting(previous, transaction);
+
+    if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
+      final account = await (db.select(
+        db.accounts,
+      )..where((row) => row.id.equals(transaction.accountID))).getSingle();
+      if (account.isSaving && !_canKeepSavingsEntry(previous, transaction)) {
+        throw const SavingsAccountException();
+      }
+
+      if (purchaseReceipt != null &&
+          (transaction.type != TransactionType.expense ||
+              !transaction.value.isFinite ||
+              transaction.value >= 0 ||
+              !purchaseReceipt.amount.isFinite ||
+              purchaseReceipt.amount <= 0 ||
+              purchaseReceipt.currency.code == account.currencyId)) {
+        throw ArgumentError('Invalid foreign-currency expense');
+      }
+    }
+
+    if (isEdit &&
+        transaction.intervalPeriod != null &&
+        await hasLinks(transaction.id).getSingle()) {
+      throw const LinkedRecurrenceException();
+    }
+
+    final positions = batchPositions ?? _PositionShortfalls();
+    await _rememberPosition(positions, previous);
+    await _rememberPosition(positions, transaction);
+
+    final int result;
+    if (isEdit) {
+      final updated = await db.update(db.transactions).replace(transaction);
+      result = updated ? 1 : 0;
+    } else {
+      result = await db.into(db.transactions).insert(transaction);
+    }
+
+    if (batchPositions == null) await _refreshPositions(positions);
+
     db.markTablesUpdated([db.accounts]);
-
-    return toReturn ? 1 : 0;
+    return result;
   }
 
   Future<void> saveTransactionWithDetails(
@@ -72,33 +263,23 @@ class TransactionService {
     required bool isEdit,
     required List<String> tagIds,
     PurchaseReceipt? purchaseReceipt,
+    String? parentId,
   }) {
     return db.transaction(() async {
-      if (purchaseReceipt != null) {
-        final account =
-            await (db.select(
-                  db.accounts,
-                )..where((account) => account.id.equals(transaction.accountID)))
-                .getSingle();
-        if (transaction.type != TransactionType.expense ||
-            !transaction.value.isFinite ||
-            transaction.value >= 0 ||
-            !purchaseReceipt.amount.isFinite ||
-            purchaseReceipt.amount <= 0 ||
-            purchaseReceipt.currency.code == account.currencyId) {
-          throw ArgumentError('Invalid foreign-currency expense');
-        }
-      }
+      final result = await _writeTransaction(
+        transaction,
+        isEdit: isEdit,
+        purchaseReceipt: purchaseReceipt,
+      );
 
       if (isEdit) {
-        final updated = await updateTransaction(transaction);
-        if (updated == 0) throw StateError('Transaction could not be updated');
+        if (result == 0) throw const MissingTransactionException();
 
         await (db.delete(
           db.transactionTags,
         )..where((tag) => tag.transactionID.equals(transaction.id))).go();
-      } else {
-        await insertTransaction(transaction);
+      } else if (parentId != null) {
+        await linkTransactions(parentId, [transaction.id]);
       }
 
       await db.batch((batch) {
@@ -156,43 +337,42 @@ class TransactionService {
     );
   }
 
-  Future<int> deleteTransaction(String transactionId) async {
-    final tx = await (db.select(
-      db.transactions,
-    )..where((tbl) => tbl.id.equals(transactionId))).getSingleOrNull();
+  Future<int> deleteTransaction(String transactionId) =>
+      deleteTransactions([transactionId]);
 
-    final n = await db.transaction(() async {
-      await db.customUpdate(
-        'DELETE FROM ferux_transactions WHERE transaction_id = ?',
-        variables: [Variable.withString(transactionId)],
-      );
+  Future<int> deleteTransactions(Iterable<String> transactionIds) {
+    return db.transaction(() async {
+      final positions = _PositionShortfalls();
+      final ids = transactionIds.toSet();
+      var deleted = 0;
+      for (final transactionId in ids) {
+        final tx = await _storedTransaction(transactionId);
+        if (tx == null && ids.length > 1) {
+          throw const MissingTransactionException();
+        }
 
-      return (db.delete(
-        db.transactions,
-      )..where((tbl) => tbl.id.equals(transactionId))).go();
-    });
-
-    db.markTablesUpdated([db.accounts]);
-
-    // When a security trade (type 'N') is removed, rebuild the affected holding
-    // so its quantity/avg cost stay consistent. Only for transactions-mode
-    // accounts; holdings-mode positions are driven by snapshots, not trades.
-    if (tx != null &&
-        tx.type == TransactionType.investment &&
-        tx.securityID != null) {
-      final account = await (db.select(
-        db.accounts,
-      )..where((a) => a.id.equals(tx.accountID))).getSingleOrNull();
-
-      if (account?.trackingMode == AccountTrackingMode.transactions) {
-        await HoldingService.instance.recomputeHolding(
-          accountId: tx.accountID,
-          securityId: tx.securityID!,
+        await _rememberPosition(positions, tx);
+        await db.customUpdate(
+          'DELETE FROM ferux_transaction_links WHERE child_id = ? OR parent_id = ?',
+          variables: [
+            Variable.withString(transactionId),
+            Variable.withString(transactionId),
+          ],
         );
-      }
-    }
+        await db.customUpdate(
+          'DELETE FROM ferux_transactions WHERE transaction_id = ?',
+          variables: [Variable.withString(transactionId)],
+        );
 
-    return n;
+        deleted += await (db.delete(
+          db.transactions,
+        )..where((tbl) => tbl.id.equals(transactionId))).go();
+      }
+
+      await _refreshPositions(positions);
+      db.markTablesUpdated([db.accounts]);
+      return deleted;
+    });
   }
 
   Stream<List<MoneyTransaction>> getTransactionsFromPredicate({
@@ -364,10 +544,12 @@ class TransactionService {
     TransactionFilterSet filters = const TransactionFilterSet(),
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
+    bool includeMaxDate = false,
   }) {
     return _countTransactions(
       predicate: filters,
       onlyPosted: true,
+      includeMaxDate: includeMaxDate,
       convertToPreferredCurrency: convertToPreferredCurrency,
       exchDate: exchDate,
     ).map((event) => event.valueSum);
@@ -382,7 +564,7 @@ class TransactionService {
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
   }) {
-    final exchangeDate = exchDate ?? DateTime.now();
+    final rateDay = const DateTypeConverter().toSql(exchDate ?? DateTime.now());
 
     final predicate = filters
         .copyWith(transactionTypes: [TransactionType.investment])
@@ -393,7 +575,7 @@ class TransactionService {
         );
 
     return db
-        .countTransactions(predicate: predicate, date: exchangeDate)
+        .countTransactions(predicate: predicate, rateDay: rateDay)
         .watchSingle()
         .map(
           (res) =>
@@ -405,10 +587,11 @@ class TransactionService {
   Stream<TransactionQueryStatResult> _countTransactions({
     TransactionFilterSet predicate = const TransactionFilterSet(),
     bool onlyPosted = false,
+    bool includeMaxDate = false,
     bool convertToPreferredCurrency = true,
     DateTime? exchDate,
   }) {
-    final exchangeDate = exchDate ?? DateTime.now();
+    final rateDay = const DateTypeConverter().toSql(exchDate ?? DateTime.now());
 
     if (predicate.transactionTypes == null ||
         predicate.transactionTypes!
@@ -438,8 +621,11 @@ class TransactionService {
                             TransactionType.investment,
                           ],
                     )
-                    .toTransactionExpression(onlyPosted: onlyPosted),
-                date: exchangeDate,
+                    .toTransactionExpression(
+                      onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
+                    ),
+                rateDay: rateDay,
               )
               .watchSingle(),
 
@@ -451,8 +637,11 @@ class TransactionService {
                       transactionTypes: [TransactionType.transfer],
                       includeReceivingAccountsInAccountFilters: false,
                     )
-                    .toTransactionExpression(onlyPosted: onlyPosted),
-                date: exchangeDate,
+                    .toTransactionExpression(
+                      onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
+                    ),
+                rateDay: rateDay,
               )
               .watchSingle(),
 
@@ -466,6 +655,7 @@ class TransactionService {
                     )
                     .toTransactionExpression(
                       onlyPosted: onlyPosted,
+                      includeMaxDate: includeMaxDate,
                       extraFilters:
                           (
                             transaction,
@@ -482,7 +672,7 @@ class TransactionService {
                               ),
                           ],
                     ),
-                date: exchangeDate,
+                rateDay: rateDay,
               )
               .watchSingle(),
         ],
@@ -502,8 +692,11 @@ class TransactionService {
     // If we should not take into account transfers, we just return the normal sum
     return db
         .countTransactions(
-          predicate: predicate.toTransactionExpression(onlyPosted: onlyPosted),
-          date: exchangeDate,
+          predicate: predicate.toTransactionExpression(
+            onlyPosted: onlyPosted,
+            includeMaxDate: includeMaxDate,
+          ),
+          rateDay: rateDay,
         )
         .watchSingle()
         .map(

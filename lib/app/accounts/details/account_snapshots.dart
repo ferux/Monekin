@@ -196,8 +196,8 @@ class _SnapshotTile extends StatelessWidget {
             ],
             Expanded(
               child: Text(
-                DateFormat.yMMMd().format(data.date),
-                maxLines: 1,
+                DateFormat.yMMMd().add_Hms().format(data.date),
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall,
               ),
@@ -212,29 +212,39 @@ class _SnapshotTile extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           spacing: 4,
           children: [
-            StreamBuilder(
-              stream: AccountService.instance.getAccountMoney(
-                account: account,
-                date: data.date,
-              ),
-              builder: (context, balanceSnapshot) {
-                if (!balanceSnapshot.hasData) {
-                  return const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  );
-                }
+            if (data.savedValue case final total?)
+              TrailingValue(
+                amount: total,
+                currency: data.displayCurrency(account.currency),
+                secondary: Text(
+                  t.ferux_portfolio.saved_value,
+                  style: theme.textTheme.bodySmall,
+                ),
+              )
+            else
+              StreamBuilder(
+                stream: AccountService.instance.getAccountMoney(
+                  account: account,
+                  date: data.date,
+                ),
+                builder: (context, balanceSnapshot) {
+                  if (!balanceSnapshot.hasData) {
+                    return const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    );
+                  }
 
-                return TrailingValue(
-                  amount: balanceSnapshot.data!,
-                  currency: account.currency,
-                  secondary: Text(
-                    t.account.balance,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                );
-              },
-            ),
+                  return TrailingValue(
+                    amount: balanceSnapshot.data!,
+                    currency: account.currency,
+                    secondary: Text(
+                      t.account.balance,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  );
+                },
+              ),
             IconButton(
               visualDensity: VisualDensity.compact,
               icon: Icon(
@@ -245,10 +255,69 @@ class _SnapshotTile extends StatelessWidget {
             ),
           ],
         ),
-        onTap: () => showPortfolioSnapshotEditor(
-          context,
-          account: account,
-          snapshotToEdit: data,
+        onTap: data.savedValue != null
+            ? () => _showSavedPrices(context)
+            : () => showPortfolioSnapshotEditor(
+                context,
+                account: account,
+                snapshotToEdit: data,
+              ),
+      ),
+    );
+  }
+
+  Future<void> _showSavedPrices(BuildContext context) {
+    final t = Translations.of(context);
+    final currency = data.displayCurrency(account.currency);
+
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text(t.ferux_portfolio.saved_value),
+              subtitle: Text(DateFormat.yMMMd().add_Hms().format(data.date)),
+              trailing: CurrencyDisplayer(
+                amountToConvert: data.savedValue!,
+                currency: currency,
+              ),
+            ),
+            if (data.currenciesInferred)
+              ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: Text(t.ferux_portfolio.inferred_currencies),
+              ),
+            ListTile(
+              title: Text(t.assets.holdings.snapshots.cash_label),
+              trailing: CurrencyDisplayer(
+                amountToConvert: data.cash,
+                currency: currency,
+              ),
+            ),
+            for (final p in data.positions)
+              ListTile(
+                title: Text(p.security.name),
+                subtitle: BlurBasedOnPrivateMode(
+                  child: Text(
+                    [
+                      '${_plainNumber(p.quantity)} × ${_plainNumber(p.valuation!.price)} ${p.valuation!.securityCurrency}',
+                      if (p.valuation!.securityCurrency != currency.code)
+                        '1 ${p.valuation!.securityCurrency} = ${_plainNumber(p.valuation!.rate)} ${currency.code}'
+                      else if (p.valuation!.inferred && p.valuation!.rate != 1)
+                        '${t.currencies.exchange_rate} · ${_plainNumber(p.valuation!.rate)}',
+                    ].join('\n'),
+                  ),
+                ),
+                trailing: CurrencyDisplayer(
+                  amountToConvert:
+                      p.quantity * p.valuation!.price * p.valuation!.rate,
+                  currency: currency,
+                ),
+              ),
+          ],
         ),
       ),
     );

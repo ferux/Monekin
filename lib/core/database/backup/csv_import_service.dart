@@ -15,6 +15,38 @@ import 'package:monekin/core/utils/uuid.dart';
 
 typedef CsvAccountReference = ({String name, String? groupName});
 
+/// A mapping must work for every row using that account, in either direction.
+class _AccountRequirements {
+  _AccountRequirements(DateTime date) : firstDate = date, lastDate = date;
+
+  DateTime firstDate;
+  DateTime lastDate;
+  final _currencies = <String?>{};
+
+  void include(DateTime date, String? currency) {
+    if (date.isBefore(firstDate)) firstDate = date;
+    if (date.isAfter(lastDate)) lastDate = date;
+    _currencies.add(currency?.toUpperCase());
+  }
+
+  bool accepts(AccountInDB candidate, {String? fallbackCurrency}) {
+    if (candidate.date.isAfter(firstDate)) return false;
+    final closing = candidate.closingDate;
+    if (closing != null && closing.isBefore(lastDate)) return false;
+
+    final code = candidate.currencyId.toUpperCase();
+    for (final currency in _currencies) {
+      final requiredCode = currency ?? fallbackCurrency?.toUpperCase();
+      if (requiredCode != null && requiredCode != code) return false;
+    }
+    return true;
+  }
+}
+
+class CsvMissingTransferCredit implements Exception {
+  const CsvMissingTransferCredit();
+}
+
 class CsvAccountMappingRequired implements Exception {
   const CsvAccountMappingRequired();
 }
@@ -44,12 +76,18 @@ class CsvImportPreview {
     required this.sample,
     required this.newAccountNames,
     required this.discardedTransfers,
+    required this.missingTransferCredits,
     required this.accountChoices,
+    required this.transferAccounts,
     required this.requiresAccountMapping,
+    required this.paymentChoices,
   });
 
   /// Number of transactions that will be inserted
   final int total;
+
+  bool get canImport =>
+      total > 0 && !requiresAccountMapping && missingTransferCredits == 0;
 
   /// The first transactions, ready to be displayed like the ones of the app
   final List<MoneyTransaction> sample;
@@ -58,9 +96,12 @@ class CsvImportPreview {
 
   /// Transfers whose origin and destination end up in the same account
   final int discardedTransfers;
+  final int missingTransferCredits;
 
   final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
+  final Set<CsvAccountReference> transferAccounts;
   final bool requiresAccountMapping;
+  final Map<CsvAccountReference, List<AccountInDB>> paymentChoices;
 }
 
 class _ImportPlan {
@@ -69,11 +110,14 @@ class _ImportPlan {
     required this.tagLinks,
     required this.newAccounts,
     required this.discardedTransfers,
+    required this.missingTransferCredits,
     required this.accountsById,
     required this.categoriesById,
     required this.tagsById,
     required this.accountChoices,
+    required this.transferAccounts,
     required this.requiresAccountMapping,
+    required this.paymentChoices,
   });
 
   final List<TransactionInDB> transactions;
@@ -83,12 +127,15 @@ class _ImportPlan {
 
   final List<AccountInDB> newAccounts;
   final int discardedTransfers;
+  final int missingTransferCredits;
 
   final Map<String, AccountInDB> accountsById;
   final Map<String, Category> categoriesById;
   final Map<String, Tag> tagsById;
   final Map<CsvAccountReference, List<AccountInDB>> accountChoices;
+  final Set<CsvAccountReference> transferAccounts;
   final bool requiresAccountMapping;
+  final Map<CsvAccountReference, List<AccountInDB>> paymentChoices;
 }
 
 /// Writes the transactions read from a CSV in the database
@@ -143,6 +190,7 @@ class CsvImportService {
     List<ParsedCsvTransaction> transactions,
     CsvImportDefaults defaults,
     Map<CsvAccountReference, String> accountMappings,
+    Map<CsvAccountReference, String> paymentMappings,
     String preferredCurrencyCode,
   ) async {
     final accounts = await db.select(db.accounts).get();
@@ -171,11 +219,20 @@ class CsvImportService {
         currency.code.toUpperCase(): currency.code,
     };
 
+    final payments = <CsvAccountReference, _AccountRequirements>{};
+    final transfers = <CsvAccountReference, _AccountRequirements>{};
+
     void recordAccount(
       CsvAccountReference reference,
       DateTime date,
-      String? currency,
-    ) {
+      String? currency, {
+      required bool transfer,
+    }) {
+      final requirements = transfer ? transfers : payments;
+      requirements
+          .putIfAbsent(reference, () => _AccountRequirements(date))
+          .include(date, currency);
+
       final key = _accountKey(reference);
       final previous = firstDates[key];
       if (previous == null || date.isBefore(previous)) firstDates[key] = date;
@@ -185,12 +242,18 @@ class CsvImportService {
     }
 
     for (final tr in transactions) {
-      recordAccount(_sourceAccount(tr), tr.date, tr.accountCurrency);
+      recordAccount(
+        _sourceAccount(tr),
+        tr.date,
+        tr.accountCurrency,
+        transfer: tr.type.isTransfer,
+      );
       if (tr.type.isTransfer) {
         recordAccount(
           _destinationAccount(tr),
           tr.date,
           tr.receivingAccountCurrency,
+          transfer: true,
         );
       }
     }
@@ -203,13 +266,16 @@ class CsvImportService {
       CsvAccountReference reference,
       List<AccountInDB> candidates,
     ) {
-      accountChoices[reference] = candidates;
-      final selectedId = accountMappings[reference];
-      for (final account in candidates) {
-        if (account.id == selectedId) return account;
+      final requirements = transfers[reference];
+      if (requirements != null) {
+        final compatible = candidates.where(requirements.accepts).toList();
+        candidates = compatible.isEmpty
+            ? accounts.where(requirements.accepts).toList()
+            : compatible;
       }
-
-      return null;
+      accountChoices[reference] = candidates;
+      final selected = accountMappings[reference];
+      return candidates.where((account) => account.id == selected).firstOrNull;
     }
 
     AccountInDB? resolveAccount(CsvAccountReference reference) {
@@ -233,17 +299,36 @@ class CsvImportService {
                 .toList()
           : const <AccountInDB>[];
 
-      if (exact.length == 1) return exact.single;
-      if (candidates.length == 1) return candidates.single;
-      if (candidates.isNotEmpty) {
-        return requireChoice(reference, exact.isEmpty ? candidates : exact);
+      final matching = exact.isEmpty ? candidates : exact;
+      final requirements = transfers[reference];
+      bool accepts(AccountInDB account) =>
+          requirements?.accepts(account) ?? true;
+
+      if (matching.isNotEmpty) {
+        if (matching.length == 1 &&
+            !accountMappings.containsKey(reference) &&
+            accepts(matching.single)) {
+          return matching.single;
+        }
+        return requireChoice(reference, matching);
       }
 
-      if (defaults.account != null) return defaults.account;
+      if (defaults.account case final fallback?) {
+        final current = accountsById[fallback.id] ?? fallback;
+        if (!accepts(current) || accountMappings.containsKey(reference)) {
+          return requireChoice(reference, const []);
+        }
+        return current;
+      }
 
       final key = _accountKey(reference);
       final alreadyPlanned = newAccounts[key];
-      if (alreadyPlanned != null) return alreadyPlanned;
+      if (alreadyPlanned != null) {
+        if (!accepts(alreadyPlanned)) {
+          return requireChoice(reference, const []);
+        }
+        return alreadyPlanned;
+      }
 
       final storedName =
           groupName == null ||
@@ -252,7 +337,7 @@ class CsvImportService {
           ? name
           : buildGroupedAccountName(name, groupName);
       final conflicts = occupiedNames[storedName.toLowerCase()] ?? const [];
-      if (conflicts.isNotEmpty) {
+      if (conflicts.isNotEmpty || accountMappings.containsKey(reference)) {
         return requireChoice(
           reference,
           conflicts
@@ -275,6 +360,10 @@ class CsvImportService {
         currencyId: currenciesByAccount[key] ?? preferredCurrencyCode,
       );
 
+      if (!accepts(created)) {
+        return requireChoice(reference, const []);
+      }
+
       newAccounts[key] = created;
       occupiedNames[created.name.toLowerCase()] = [created];
 
@@ -296,6 +385,30 @@ class CsvImportService {
     };
 
     var discardedTransfers = 0;
+    var missingTransferCredits = 0;
+    final paymentChoices = <CsvAccountReference, List<AccountInDB>>{};
+    final paymentAccounts = <CsvAccountReference, AccountInDB?>{};
+
+    AccountInDB? resolvePayments(
+      CsvAccountReference reference,
+      AccountInDB source,
+    ) {
+      final requirements = payments[reference]!;
+      bool eligible(AccountInDB account) =>
+          !account.isSaving &&
+          account.closingDate == null &&
+          requirements.accepts(account, fallbackCurrency: source.currencyId);
+
+      if (eligible(source) && !paymentMappings.containsKey(reference)) {
+        return source;
+      }
+
+      final candidates = accounts.where(eligible).toList();
+      paymentChoices[reference] = candidates;
+      final selected = paymentMappings[reference];
+      return candidates.where((account) => account.id == selected).firstOrNull;
+    }
+
     final toInsert = <TransactionInDB>[];
     final tagLinks = <String, List<String>>{};
     final usedCategories = <String, Category>{
@@ -304,13 +417,21 @@ class CsvImportService {
 
     for (final tr in transactions) {
       final source = _sourceAccount(tr);
-      final account = resolved.putIfAbsent(
-        source,
-        () => resolveAccount(source),
-      );
+      var account = resolved.putIfAbsent(source, () => resolveAccount(source));
       final isTransfer = tr.type.isTransfer;
 
+      // Transfers must keep the original mapping even when payments need
+      // another account with a different name.
+      if (tr.type.isIncomeOrExpense && account != null) {
+        final original = account;
+        account = paymentAccounts.putIfAbsent(
+          source,
+          () => resolvePayments(source, original),
+        );
+      }
+
       AccountInDB? receivingAccount;
+      double? credit;
       if (isTransfer) {
         final destination = _destinationAccount(tr);
         receivingAccount = resolved.putIfAbsent(
@@ -324,6 +445,14 @@ class CsvImportService {
           discardedTransfers++;
           continue;
         }
+
+        credit = tr.valueInDestiny;
+        final sameCurrency = receivingAccount.currencyId == account.currencyId;
+        if (!sameCurrency && credit == null) {
+          missingTransferCredits++;
+          continue;
+        }
+        if (sameCurrency && credit == tr.amount) credit = null;
       }
       if (account == null) continue;
 
@@ -346,7 +475,7 @@ class CsvImportService {
           type: tr.type,
           accountID: account.id,
           value: tr.type == TransactionType.expense ? -tr.amount : tr.amount,
-          valueInDestiny: isTransfer ? tr.valueInDestiny : null,
+          valueInDestiny: credit,
           receivingAccountID: receivingAccount?.id,
           categoryID: isTransfer ? null : category.id,
           isHidden: false,
@@ -370,15 +499,21 @@ class CsvImportService {
       tagLinks: tagLinks,
       newAccounts: newAccounts.values.toList(),
       discardedTransfers: discardedTransfers,
+      missingTransferCredits: missingTransferCredits,
       accountsById: {
         ...accountsById,
-        for (final account in [...newAccounts.values, ?defaults.account])
-          account.id: account,
+        for (final account in newAccounts.values) account.id: account,
+        if (defaults.account case final fallback?)
+          fallback.id: accountsById[fallback.id] ?? fallback,
       },
       categoriesById: usedCategories,
       tagsById: {for (final tag in tags) tag.id: tag},
       accountChoices: accountChoices,
-      requiresAccountMapping: resolved.values.contains(null),
+      transferAccounts: transfers.keys.toSet(),
+      requiresAccountMapping:
+          resolved.values.contains(null) ||
+          paymentAccounts.values.contains(null),
+      paymentChoices: paymentChoices,
     );
   }
 
@@ -388,11 +523,13 @@ class CsvImportService {
     CsvImportDefaults defaults, {
     int sampleSize = 5,
     Map<CsvAccountReference, String> accountMappings = const {},
+    Map<CsvAccountReference, String> paymentMappings = const {},
   }) async {
     final plan = await _plan(
       transactions,
       defaults,
       accountMappings,
+      paymentMappings,
       await _getPreferredCurrencyCode(),
     );
 
@@ -439,8 +576,11 @@ class CsvImportService {
           .toList(),
       newAccountNames: plan.newAccounts.map((e) => e.name).toList(),
       discardedTransfers: plan.discardedTransfers,
+      missingTransferCredits: plan.missingTransferCredits,
       accountChoices: plan.accountChoices,
+      transferAccounts: plan.transferAccounts,
       requiresAccountMapping: plan.requiresAccountMapping,
+      paymentChoices: plan.paymentChoices,
     );
   }
 
@@ -452,6 +592,7 @@ class CsvImportService {
     List<ParsedCsvTransaction> transactions,
     CsvImportDefaults defaults, {
     Map<CsvAccountReference, String> accountMappings = const {},
+    Map<CsvAccountReference, String> paymentMappings = const {},
   }) async {
     final preferredCurrencyCode = await _getPreferredCurrencyCode();
     final count = await db.transaction(() async {
@@ -459,9 +600,13 @@ class CsvImportService {
         transactions,
         defaults,
         accountMappings,
+        paymentMappings,
         preferredCurrencyCode,
       );
       if (plan.requiresAccountMapping) throw const CsvAccountMappingRequired();
+      if (plan.missingTransferCredits > 0) {
+        throw const CsvMissingTransferCredit();
+      }
 
       await db.batch((batch) {
         batch.insertAll(db.accounts, plan.newAccounts);

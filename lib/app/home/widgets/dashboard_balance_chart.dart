@@ -66,7 +66,7 @@ class _DashboardBalanceChartState extends State<DashboardBalanceChart> {
           final start =
               widget.dateRange.startDate ??
               (accounts.isEmpty
-                  ? now.subtract(const Duration(days: 30))
+                  ? now.justDay(dayOffset: -30)
                   : accounts.map((e) => e.date).min);
           final end = widget.dateRange.endDate ?? now;
 
@@ -74,21 +74,12 @@ class _DashboardBalanceChartState extends State<DashboardBalanceChart> {
             return Stream.value(<_BalancePoint>[]);
           }
 
-          final dates = <DateTime>[];
-          final step = (end.difference(start).inDays / 60).ceil().clamp(
-            1,
-            3650,
-          );
-
-          DateTime cursor = start.justDay();
-          while (cursor.isBefore(end)) {
-            dates.add(cursor);
-            cursor = cursor.add(Duration(days: step));
-          }
-          dates.add(end);
+          final dates = start.balanceDatesUntil(end, maxIntervals: 60);
 
           final balances = dates
-              .map((d) => widget.scope.watchBalance(date: d))
+              .map(
+                (d) => widget.scope.watchBalance(date: d.balanceBeforeBoundary),
+              )
               .toList();
 
           return Rx.combineLatest<double, List<_BalancePoint>>(

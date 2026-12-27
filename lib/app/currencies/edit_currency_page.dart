@@ -39,7 +39,14 @@ class _EditCurrencyPageState extends State<EditCurrencyPage> {
 
     CurrencyService.instance
         .updateCurrency(widget.currency.code, updatedCurrency)
-        .then((value) {
+        .then((updated) {
+          if (updated == 0) {
+            MonekinSnackbar.error(
+              SnackbarParams(t.ferux_fx.currency_edit_locked),
+            );
+            return;
+          }
+
           MonekinSnackbar.success(
             SnackbarParams(t.currencies.currency_form.edit_success),
           );

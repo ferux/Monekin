@@ -150,7 +150,13 @@ class _SecurityDetailsPageState extends State<SecurityDetailsPage> {
     if (confirmed != true) return;
 
     try {
-      await SecurityService.instance.deleteSecurity(security.id);
+      final deleted = await SecurityService.instance.deleteSecurity(
+        security.id,
+      );
+      if (deleted == 0) {
+        MonekinSnackbar.error(SnackbarParams(t.assets.securities.in_use_error));
+        return;
+      }
       MonekinSnackbar.success(
         SnackbarParams(t.assets.securities.delete_success),
       );

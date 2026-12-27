@@ -103,8 +103,8 @@ class DashboardPageState extends State<DashboardPage> {
   }
 
   Stream<_BalanceStats> _getBalanceStatsStream(DatePeriodState dateRange) {
-    final start = dateRange.startDate;
-    final end = dateRange.endDate;
+    final start = dateRange.openingBalanceDate;
+    final end = dateRange.closingBalanceDate;
 
     if (start == null || end == null) {
       return Stream.value((delta: 0, percentage: 0));

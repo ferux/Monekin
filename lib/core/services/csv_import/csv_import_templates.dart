@@ -112,6 +112,7 @@ class CsvImportTemplates {
     buildMapping: (h) => CsvImportMapping(
       amountColumn: h.find(['amount']),
       accountColumn: h.find(['account']),
+      accountCurrencyColumn: h.find(['currency']),
       dateColumn: h.find(['date']),
       titleColumn: h.find(['title']),
       notesColumn: h.find(['note']),
@@ -146,6 +147,7 @@ class CsvImportTemplates {
       incomeTypeValues: const ['Income', 'Ingreso'],
       expenseTypeValues: const ['Expense', 'Expenses', 'Gasto', 'Gastos'],
       accountColumn: h.find(['account']),
+      accountCurrencyColumn: h.find(['currency']),
       categoryColumn: h.find(['category']),
       // Both legs of a transfer have this pseudo-category
       transferColumn: h.find(['category']),
@@ -181,6 +183,7 @@ class CsvImportTemplates {
       incomeTypeValues: const ['Income'],
       expenseTypeValues: const ['Expense'],
       accountColumn: h.find(['wallet']),
+      accountCurrencyColumn: h.find(['currency']),
       categoryColumn: h.find(['category name']),
       dateColumn: h.find(['date']),
       notesColumn: h.find(['note']),
@@ -220,7 +223,7 @@ class CsvImportTemplates {
         expenseColumn: expense,
         accountColumn: h.find(['account', 'wallet']),
         accountGroupColumn: monekinExport ? h.find(['account group']) : null,
-        accountCurrencyColumn: monekinExport ? h.find(['currency']) : null,
+        accountCurrencyColumn: h.find(['currency']),
         transactionIdColumn: monekinExport ? h.find(['id']) : null,
         destinationAccountColumn: h.find([
           'to account',

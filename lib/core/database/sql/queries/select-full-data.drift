@@ -125,7 +125,7 @@ getTransactionsWithFullData($predicate = TRUE) WITH MoneyTransaction:
     ORDER BY $orderBy
     LIMIT $limit;
 
-countTransactions($predicate = TRUE, :date AS DATETIME): 
+countTransactions($predicate = TRUE, :rateDay AS TEXT):
     SELECT COUNT(*) AS transactionsNumber, 
     COALESCE(SUM(t.value), 0) AS sum, 
     COALESCE(SUM(COALESCE(t.valueInDestiny,t.value)), 0) AS sumInDestiny,
@@ -153,7 +153,7 @@ countTransactions($predicate = TRUE, :date AS DATETIME):
                                 SELECT MAX(date) 
                                 FROM exchangeRates
                                 WHERE currencyCode = er.currencyCode 
-                                AND unixepoch(DATE) <= unixepoch(:date)
+                                AND date <= :rateDay
                             )
                 ORDER BY currencyCode
         )
@@ -167,7 +167,7 @@ countTransactions($predicate = TRUE, :date AS DATETIME):
                                 SELECT MAX(date) 
                                 FROM exchangeRates
                                 WHERE currencyCode = er.currencyCode 
-                                AND unixepoch(DATE) <= unixepoch(:date)
+                                AND date <= :rateDay
                             )
                 ORDER BY currencyCode
         )

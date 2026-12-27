@@ -1,11 +1,10 @@
-import 'dart:math';
-
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/stats/utils/common_axis_titles.dart';
 import 'package:monekin/app/stats/widgets/period_value_header.dart';
 import 'package:monekin/core/database/services/currency/currency_service.dart';
 import 'package:monekin/core/database/services/net_worth/net_worth_service.dart';
+import 'package:monekin/core/extensions/date.extensions.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/date-utils/date_period_state.dart';
 import 'package:monekin/core/presentation/widgets/evolution_charts/monetary_evolution_chart_shared.dart';
@@ -26,25 +25,11 @@ class NetWorthEvolutionCard extends StatelessWidget {
     final now = DateTime.now();
     final endDate = dateRangeService.endDate ?? now;
     final startDate =
-        dateRangeService.startDate ??
-        endDate.subtract(const Duration(days: 30));
-    final days = max(1, endDate.difference(startDate).inDays);
-    final step = (days / 100).ceil();
-
-    final points = <DateTime>[];
-    for (
-      var current = startDate;
-      current.isBefore(endDate);
-      current = current.add(Duration(days: step))
-    ) {
-      points.add(current);
-    }
-    if (points.isEmpty || points.last.isBefore(endDate)) {
-      points.add(endDate);
-    }
-
-    final assetFutures = points.map(_getTotalAssets).toList();
-    final debtsFutures = points.map(_getDebtsTotal).toList();
+        dateRangeService.startDate ?? endDate.justDay(dayOffset: -30);
+    final points = startDate.balanceDatesUntil(endDate);
+    final cutoffs = points.map((point) => point.balanceBeforeBoundary);
+    final assetFutures = cutoffs.map(_getTotalAssets).toList();
+    final debtsFutures = cutoffs.map(_getDebtsTotal).toList();
 
     final assetValues = await Future.wait(assetFutures);
     final debtsValues = await Future.wait(debtsFutures);

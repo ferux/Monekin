@@ -1,7 +1,5 @@
-import 'package:drift/drift.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
-import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/debts/debt_service.dart';
 import 'package:monekin/core/database/services/account/asset_valuation_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
@@ -9,6 +7,7 @@ import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/list_tile_action_item.dart';
@@ -138,7 +137,7 @@ class TransactionViewActionService {
             );
           })
           .catchError((err) {
-            MonekinSnackbar.error(SnackbarParams.fromError(err));
+            MonekinSnackbar.error(transactionWriteError(t, err));
           });
     });
   }
@@ -167,7 +166,7 @@ class TransactionViewActionService {
           SnackbarParams(t.transaction.duplicate_success),
         );
       } catch (error) {
-        MonekinSnackbar.error(SnackbarParams.fromError(error));
+        MonekinSnackbar.error(transactionWriteError(t, error));
       }
     });
   }
@@ -200,10 +199,6 @@ class TransactionViewActionService {
     String transactionId,
     TransactionStatus? statusCodeString,
   ) {
-    final db = AppDB.instance;
-
-    return (db.update(db.transactions)
-          ..where((transaction) => transaction.id.equals(transactionId)))
-        .write(TransactionsCompanion(status: Value(statusCodeString)));
+    return transactionService.updateStatus(transactionId, statusCodeString);
   }
 }

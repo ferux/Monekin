@@ -16,6 +16,7 @@ import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/animations/animated_expanded.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/responsive/breakpoints.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/filter_row_indicator.dart';
@@ -800,11 +801,8 @@ class TransactionsPageState extends State<TransactionsPage> {
         return;
       }
 
-      final futures = selectedTransactions.map(
-        (e) => TransactionService.instance.deleteTransaction(e.id),
-      );
-
-      Future.wait(futures)
+      TransactionService.instance
+          .deleteTransactions(selectedTransactions.map((e) => e.id).toList())
           .then((value) {
             MonekinSnackbar.success(
               SnackbarParams(
@@ -819,7 +817,7 @@ class TransactionsPageState extends State<TransactionsPage> {
             cleanSelectedTransactions();
           })
           .catchError((err) {
-            MonekinSnackbar.error(SnackbarParams.fromError(err));
+            MonekinSnackbar.error(transactionWriteError(t, err));
           });
     });
   }
