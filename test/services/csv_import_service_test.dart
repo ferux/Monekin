@@ -550,6 +550,37 @@ void main() {
     },
   );
 
+  test(
+    'the generic CSV correction pairs signed Transfer rows without To Account',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      await db.into(db.currencies).insert(_eur);
+      await addAccount('Dollars');
+      await addAccount('Euros', currency: 'EUR');
+      final rows = await parseFile(
+        'generic',
+        'Amount,Date,Account,Currency,Type\n'
+            '-100,2026-12-01,Dollars,USD,Transfer\n'
+            '90,2026-12-01,Euros,EUR,Transfer',
+      );
+      expect(rows.single.type, TransactionType.transfer);
+      final preview = await service.getPreview(rows, defaults);
+      expect(preview.canImport, isTrue);
+      expect(preview.missingTransferCredits, 0);
+      expect(await service.importTransactions(rows, defaults), 1);
+      final move = await db.select(db.transactions).getSingle();
+      expect(
+        (
+          move.accountID,
+          move.value,
+          move.receivingAccountID,
+          move.valueInDestiny,
+        ),
+        ('Dollars', 100, 'Euros', 90),
+      );
+    },
+  );
+
   test('imports a transfer as a single transaction without category', () async {
     await service.importTransactions([
       ParsedCsvTransaction(
