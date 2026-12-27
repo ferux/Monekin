@@ -1077,6 +1077,10 @@ class TransactionFormController extends ChangeNotifier {
           isEditMode ? t.transaction.edit_success : t.transaction.new_success,
         ),
       );
+    } on MissingTransactionException {
+      MonekinSnackbar.error(
+        SnackbarParams(t.transaction.list.transaction_missing),
+      );
     } on LinkedRecurrenceException {
       MonekinSnackbar.error(SnackbarParams(t.ferux_links.unlink_before_repeat));
     } on SavingsAccountException {
@@ -1173,14 +1177,17 @@ class TransactionFormController extends ChangeNotifier {
 
     try {
       if (isEditMode) {
-        await TransactionService.instance.updateTransaction(tx);
+        final updated = await TransactionService.instance.updateTransaction(tx);
+        if (updated == 0) {
+          MonekinSnackbar.error(
+            SnackbarParams(t.transaction.list.transaction_missing),
+          );
+          return;
+        }
       } else {
         await TransactionService.instance.insertTransaction(tx);
       }
-      await HoldingService.instance.recomputeHolding(
-        accountId: account.id,
-        securityId: security.id,
-      );
+
       await _syncTagsFor(tx);
 
       DefaultTransactionValuesService.lastCreatedTransaction.value = (

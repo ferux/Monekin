@@ -6,6 +6,7 @@ import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
+import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/currency/currency.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -150,6 +151,126 @@ void main() {
           ),
         );
   }
+
+  group('transaction edits and available positions', () {
+    late TransactionService transactions;
+
+    setUp(() async {
+      transactions = TransactionService.forTesting(db);
+      await insertAccount(accountId, AccountTrackingMode.transactions);
+      await insertSecurity(securityId, currentPrice: 10);
+    });
+
+    test('bulk void and single status changes rebuild the position', () async {
+      for (final day in [1, 2]) {
+        await service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 10,
+          date: DateTime(2026, 1, day),
+        );
+      }
+      final trades = await db.select(db.transactions).get();
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        4,
+      );
+      await transactions.updateTransactions(
+        trades.map(
+          (row) => row.copyWith(status: const Value(TransactionStatus.voided)),
+        ),
+      );
+      expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+
+      await transactions.updateStatus(
+        trades.first.id,
+        TransactionStatus.reconciled,
+      );
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        2,
+      );
+      await transactions.updateStatus(
+        trades.first.id,
+        TransactionStatus.pending,
+      );
+      expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+    });
+
+    test(
+      'moving a buy past a sale replays the cost basis in date order',
+      () async {
+        await insertTrade(quantity: 2, price: 10, date: DateTime(2026, 1, 1));
+        await insertTrade(quantity: 2, price: 30, date: DateTime(2026, 1, 2));
+        await insertTrade(quantity: -2, price: 20, date: DateTime(2026, 1, 3));
+        await service.recomputeHolding(
+          accountId: accountId,
+          securityId: securityId,
+        );
+        final trades = await db.select(db.transactions).get();
+        final buy = trades.singleWhere((t) => t.pricePerUnit == 30);
+        await transactions.updateTransactions([
+          buy.copyWith(date: DateTime(2026, 1, 4)),
+        ]);
+        final holding = (await service
+            .getHolding(accountId, securityId)
+            .first)!;
+        expect((holding.quantity, holding.avgCostPrice), (2, 30));
+      },
+    );
+
+    test('a failed position update rolls back the status change', () async {
+      await service.buy(
+        accountId: accountId,
+        securityId: securityId,
+        quantity: 2,
+        pricePerUnit: 10,
+        date: DateTime(2026, 1, 1),
+      );
+      final trade = await db.select(db.transactions).getSingle();
+      await db.customStatement("""
+        CREATE TRIGGER reject_delete BEFORE DELETE ON holdings
+        BEGIN SELECT RAISE(ABORT, 'replay failed'); END
+      """);
+      await expectLater(
+        transactions.updateTransactions([
+          trade.copyWith(status: const Value(TransactionStatus.voided)),
+        ]),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(
+        (await db.select(db.transactions).getSingle()).status,
+        trade.status,
+      );
+      expect(
+        (await service.getHolding(accountId, securityId).first)!.quantity,
+        2,
+      );
+    });
+
+    test('editing an old trade preserves snapshot-backed positions', () async {
+      const broker = 'snapshot-broker';
+      await insertAccount(broker, AccountTrackingMode.holdings);
+      await insertTrade(
+        account: broker,
+        quantity: 2,
+        price: 10,
+        date: DateTime(2026),
+      );
+      await saveSnapshot(
+        accountId: broker,
+        date: DateTime(2026, 2),
+        positions: [(securityId: securityId, quantity: 7, avgCostPrice: 10)],
+      );
+      final trade = await db.select(db.transactions).getSingle();
+      await transactions.updateTransactions([
+        trade.copyWith(status: const Value(TransactionStatus.voided)),
+      ]);
+      await transactions.updateStatus(trade.id, null);
+      expect((await service.getHolding(broker, securityId).first)!.quantity, 7);
+    });
+  });
 
   test('computes weighted-average cost across several buys', () async {
     await insertTrade(quantity: 10, price: 100, date: DateTime(2026, 1, 1));

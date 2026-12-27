@@ -283,6 +283,22 @@ void main() {
     },
   );
 
+  test('a deleted selection aborts all edits with a typed error', () async {
+    final saved = expense();
+    await service.insertTransaction(saved);
+    await expectLater(
+      service.updateTransactions([
+        saved.copyWith(status: const Value(TransactionStatus.voided)),
+        saved.copyWith(id: 'missing'),
+      ]),
+      throwsA(isA<MissingTransactionException>()),
+    );
+    expect(
+      (await service.getTransactionById(saved.id).first)!.status,
+      saved.status,
+    );
+  });
+
   test(
     'a rejected bulk approval keeps every selected payment pending',
     () async {

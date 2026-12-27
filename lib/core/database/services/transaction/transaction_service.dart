@@ -41,10 +41,19 @@ typedef TransactionQueryOrderBy =
       Categories,
     );
 
+class MissingTransactionException implements Exception {
+  const MissingTransactionException();
+}
+
+typedef _TradePosition = ({String accountId, String securityId});
+
 class TransactionService {
   final AppDB db;
 
-  TransactionService._(this.db) : _rates = ExchangeRateService.instance;
+  TransactionService._(this.db)
+    : _rates = ExchangeRateService.instance,
+      _holdings = HoldingService.instance;
+  final HoldingService _holdings;
   final ExchangeRateService _rates;
   static final TransactionService instance = TransactionService._(
     AppDB.instance,
@@ -53,7 +62,45 @@ class TransactionService {
   /// Creates a service bound to a specific (test) database.
   @visibleForTesting
   TransactionService.forTesting(this.db)
-    : _rates = ExchangeRateService.forTesting(db);
+    : _rates = ExchangeRateService.forTesting(db),
+      _holdings = HoldingService.forTesting(db);
+
+  Future<TransactionInDB?> _storedTransaction(String id) => (db.select(
+    db.transactions,
+  )..where((row) => row.id.equals(id))).getSingleOrNull();
+
+  void _collectPosition(Set<_TradePosition> positions, TransactionInDB? row) {
+    if (row == null || row.type != TransactionType.investment) return;
+    final securityId = row.securityID;
+    if (securityId != null) {
+      positions.add((accountId: row.accountID, securityId: securityId));
+    }
+  }
+
+  Future<void> _refreshPositions(Set<_TradePosition> positions) async {
+    if (positions.isEmpty) return;
+
+    // Holdings-mode accounts mirror their latest snapshot.
+    final accountIds = positions.map((p) => p.accountId).toSet();
+    final accounts =
+        await (db.select(db.accounts)..where(
+              (account) =>
+                  account.id.isIn(accountIds) &
+                  account.trackingMode.equalsValue(
+                    AccountTrackingMode.transactions,
+                  ),
+            ))
+            .get();
+    final ledgerAccounts = accounts.map((a) => a.id).toSet();
+
+    for (final position in positions) {
+      if (!ledgerAccounts.contains(position.accountId)) continue;
+      await _holdings.recomputeHolding(
+        accountId: position.accountId,
+        securityId: position.securityId,
+      );
+    }
+  }
 
   Future<int> insertTransaction(TransactionInDB transaction) =>
       db.transaction(() => _writeTransaction(transaction, isEdit: false));
@@ -63,23 +110,29 @@ class TransactionService {
 
   Future<void> updateTransactions(Iterable<TransactionInDB> transactions) {
     return db.transaction(() async {
+      final positions = <_TradePosition>{};
       for (final row in transactions) {
-        final updated = await _writeTransaction(row, isEdit: true);
-        if (updated == 0) throw StateError('Transaction could not be updated');
+        final updated = await _writeTransaction(
+          row,
+          isEdit: true,
+          batchPositions: positions,
+        );
+        if (updated == 0) throw const MissingTransactionException();
       }
+
+      await _refreshPositions(positions);
     });
   }
 
   Future<int> updateStatus(String id, TransactionStatus? status) {
     return db.transaction(() async {
-      final current = await (db.select(
-        db.transactions,
-      )..where((row) => row.id.equals(id))).getSingleOrNull();
+      final current = await _storedTransaction(id);
       if (current == null) return 0;
 
       return _writeTransaction(
         current.copyWith(status: Value(status)),
         isEdit: true,
+        previous: current,
       );
     });
   }
@@ -87,10 +140,7 @@ class TransactionService {
   /// An account may become savings after a transaction was recorded.
   /// Allow cancelling a pending item or editing historical metadata, while
   /// preventing a new posting or a change to an existing debit or credit.
-  Future<bool> _canKeepSavingsEntry(TransactionInDB next) async {
-    final old = await (db.select(
-      db.transactions,
-    )..where((row) => row.id.equals(next.id))).getSingleOrNull();
+  bool _canKeepSavingsEntry(TransactionInDB? old, TransactionInDB next) {
     if (old == null ||
         old.accountID != next.accountID ||
         old.type != next.type ||
@@ -109,13 +159,19 @@ class TransactionService {
     TransactionInDB transaction, {
     required bool isEdit,
     PurchaseReceipt? purchaseReceipt,
+    Set<_TradePosition>? batchPositions,
+    TransactionInDB? previous,
   }) async {
+    if (isEdit) {
+      previous ??= await _storedTransaction(transaction.id);
+      if (previous == null) return 0;
+    }
+
     if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
       final account = await (db.select(
         db.accounts,
       )..where((row) => row.id.equals(transaction.accountID))).getSingle();
-      if (account.isSaving &&
-          (!isEdit || !await _canKeepSavingsEntry(transaction))) {
+      if (account.isSaving && !_canKeepSavingsEntry(previous, transaction)) {
         throw const SavingsAccountException();
       }
 
@@ -144,6 +200,11 @@ class TransactionService {
       result = await db.into(db.transactions).insert(transaction);
     }
 
+    final positions = batchPositions ?? <_TradePosition>{};
+    _collectPosition(positions, previous);
+    _collectPosition(positions, transaction);
+    if (batchPositions == null) await _refreshPositions(positions);
+
     db.markTablesUpdated([db.accounts]);
     return result;
   }
@@ -163,7 +224,7 @@ class TransactionService {
       );
 
       if (isEdit) {
-        if (result == 0) throw StateError('Transaction could not be updated');
+        if (result == 0) throw const MissingTransactionException();
 
         await (db.delete(
           db.transactionTags,
@@ -227,12 +288,9 @@ class TransactionService {
     );
   }
 
-  Future<int> deleteTransaction(String transactionId) async {
-    final tx = await (db.select(
-      db.transactions,
-    )..where((tbl) => tbl.id.equals(transactionId))).getSingleOrNull();
-
-    final n = await db.transaction(() async {
+  Future<int> deleteTransaction(String transactionId) {
+    return db.transaction(() async {
+      final tx = await _storedTransaction(transactionId);
       await db.customUpdate(
         'DELETE FROM ferux_transaction_links WHERE child_id = ? OR parent_id = ?',
         variables: [
@@ -245,32 +303,16 @@ class TransactionService {
         variables: [Variable.withString(transactionId)],
       );
 
-      return (db.delete(
+      final deleted = await (db.delete(
         db.transactions,
       )..where((tbl) => tbl.id.equals(transactionId))).go();
+
+      final positions = <_TradePosition>{};
+      _collectPosition(positions, tx);
+      await _refreshPositions(positions);
+      db.markTablesUpdated([db.accounts]);
+      return deleted;
     });
-
-    db.markTablesUpdated([db.accounts]);
-
-    // When a security trade (type 'N') is removed, rebuild the affected holding
-    // so its quantity/avg cost stay consistent. Only for transactions-mode
-    // accounts; holdings-mode positions are driven by snapshots, not trades.
-    if (tx != null &&
-        tx.type == TransactionType.investment &&
-        tx.securityID != null) {
-      final account = await (db.select(
-        db.accounts,
-      )..where((a) => a.id.equals(tx.accountID))).getSingleOrNull();
-
-      if (account?.trackingMode == AccountTrackingMode.transactions) {
-        await HoldingService.instance.recomputeHolding(
-          accountId: tx.accountID,
-          securityId: tx.securityID!,
-        );
-      }
-    }
-
-    return n;
   }
 
   Stream<List<MoneyTransaction>> getTransactionsFromPredicate({

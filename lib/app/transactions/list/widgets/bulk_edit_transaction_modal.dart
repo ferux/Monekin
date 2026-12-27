@@ -195,11 +195,18 @@ class BulkEditTransactionModal extends StatelessWidget {
           onSuccess();
         })
         .catchError((err) {
-          MonekinSnackbar.error(
-            err is SavingsAccountException
-                ? SnackbarParams(t.ferux_links.savings_transfer_only)
-                : SnackbarParams.fromError(err),
-          );
+          MonekinSnackbar.error(switch (err) {
+            SavingsAccountException() => SnackbarParams(
+              t.ferux_links.savings_transfer_only,
+            ),
+            MissingTransactionException() => SnackbarParams(
+              t.transaction.list.transaction_missing,
+            ),
+            LinkedRecurrenceException() => SnackbarParams(
+              t.ferux_links.unlink_before_repeat,
+            ),
+            _ => SnackbarParams.fromError(err),
+          });
         });
   }
 }

@@ -31,7 +31,6 @@ class HoldingService {
   static final HoldingService instance = HoldingService._(AppDB.instance);
 
   /// Creates a service bound to a specific (test) database.
-  @visibleForTesting
   HoldingService.forTesting(this.db, {ExchangeRateService? exchangeRates})
     : _exchangeRates = exchangeRates ?? ExchangeRateService.forTesting(db),
       _securities = SecurityService.forTesting(db);

@@ -716,6 +716,7 @@
         "other": "{{n}} of {{total}} selected"
       },
       "shown": "shown",
+      "transaction_missing": "A transaction no longer exists. No changes were saved. Refresh the list and try again.",
       "BULK_EDIT": {
         "dates": "Edit dates",
         "categories": "Edit categories",

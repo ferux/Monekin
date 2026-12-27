@@ -2,11 +2,9 @@ import 'package:drift/drift.dart' as drift;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:monekin/core/database/app_db.dart';
-import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
-import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
@@ -177,14 +175,6 @@ Future<void> _payTransaction(
   } on SavingsAccountException {
     MonekinSnackbar.error(SnackbarParams(t.ferux_links.savings_transfer_only));
     return;
-  }
-
-  if (security != null &&
-      transaction.account.trackingMode == AccountTrackingMode.transactions) {
-    await HoldingService.instance.recomputeHolding(
-      accountId: transaction.accountID,
-      securityId: security.id,
-    );
   }
 
   // Recurring occurrences preserve the rule status; one-offs become stateless.
