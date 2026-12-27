@@ -419,6 +419,7 @@ class CsvImportService {
       }
 
       AccountInDB? receivingAccount;
+      double? credit;
       if (isTransfer) {
         final destination = _destinationAccount(tr);
         receivingAccount = resolved.putIfAbsent(
@@ -431,6 +432,12 @@ class CsvImportService {
         if (receivingAccount.id == account.id) {
           discardedTransfers++;
           continue;
+        }
+
+        // Some formats identify the currencies only through the mapped accounts.
+        credit = tr.valueInDestiny;
+        if (receivingAccount.currencyId != account.currencyId) {
+          credit ??= tr.amount;
         }
       }
       if (account == null) continue;
@@ -454,7 +461,7 @@ class CsvImportService {
           type: tr.type,
           accountID: account.id,
           value: tr.type == TransactionType.expense ? -tr.amount : tr.amount,
-          valueInDestiny: isTransfer ? tr.valueInDestiny : null,
+          valueInDestiny: credit,
           receivingAccountID: receivingAccount?.id,
           categoryID: isTransfer ? null : category.id,
           isHidden: false,

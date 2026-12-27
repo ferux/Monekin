@@ -469,6 +469,29 @@ void main() {
     },
   );
 
+  test(
+    'equal amounts in different currencies retain the explicit CSV credit',
+    () async {
+      await db.into(db.currencies).insert(_usd);
+      await db.into(db.currencies).insert(_eur);
+      await addAccount('Dollars');
+      await addAccount('Euros', currency: 'EUR');
+      final rows = await parseFile(
+        'generic',
+        'ID,Amount,Date,Account,Currency,Category,Subcategory\n'
+            'move,-100,2026-12-01,Dollars,USD,TRANSFER,\n'
+            'move,100,2026-12-01,Euros,EUR,TRANSFER,',
+      );
+      expect(rows.single.valueInDestiny, 100);
+      final preview = await service.getPreview(rows, defaults);
+      expect(preview.sample.single.valueInDestiny, 100);
+
+      await service.importTransactions(rows, defaults);
+      final transfer = await db.select(db.transactions).getSingle();
+      expect((transfer.value, transfer.valueInDestiny), (100, 100));
+    },
+  );
+
   test('imports a transfer as a single transaction without category', () async {
     await service.importTransactions([
       ParsedCsvTransaction(
@@ -491,6 +514,22 @@ void main() {
     expect(transfer.receivingAccountID, accounts['Cash']);
     expect(transfer.value, 25);
     expect(transfer.valueInDestiny, 24);
+  });
+
+  test('the mapped accounts identify a cross-currency pair without currency columns', () async {
+    await db.into(db.currencies).insert(_usd);
+    await db.into(db.currencies).insert(_eur);
+    await addAccount('Dollars');
+    await addAccount('Euros', currency: 'EUR');
+    final rows = await parseFile(
+      'cashew',
+      'account,amount,date,category name,note\n'
+          'Dollars,-100,2026-12-01,Transfer,Dollars → Euros\n'
+          'Euros,100,2026-12-01,Transfer,Dollars → Euros',
+    );
+    expect(rows.single.type, TransactionType.transfer);
+    await service.importTransactions(rows, defaults);
+    expect((await db.select(db.transactions).getSingle()).valueInDestiny, 100);
   });
 
   test(

@@ -306,6 +306,10 @@ class TransactionFormController extends ChangeNotifier {
   /// Transfer: when false both legs stay linked through the exchange rate.
   bool _customTransferAmounts = false;
 
+  // The other tabs share the amount field, but their account can be the
+  // receiving leg of a reversed transfer.
+  ({String? source, String? destination, double debit})? _pausedTransfer;
+
   bool get customTransferAmounts => _customTransferAmounts;
 
   TextEditingController get amountTextController => _amountTextController;
@@ -723,8 +727,40 @@ class TransactionFormController extends ChangeNotifier {
     }
   }
 
+  void _pauseTransferAmounts() {
+    final source = effectiveTransferFromAccount?.currencyId;
+    _pausedTransfer = (
+      source: source,
+      destination: effectiveTransferToAccount?.currencyId,
+      debit: transactionValue,
+    );
+
+    if (source != fromAccount?.currencyId) _clearTransferDebit();
+  }
+
+  void _resumeTransferAmounts() {
+    final draft = _pausedTransfer;
+    _pausedTransfer = null;
+    if (draft != null) {
+      transactionValue =
+          draft.source != null &&
+              draft.source == effectiveTransferFromAccount?.currencyId
+          ? draft.debit
+          : 0;
+      if (draft.destination == null ||
+          draft.destination != effectiveTransferToAccount?.currencyId) {
+        valueInDestinyController.clear();
+      }
+    }
+
+    transactionValue = transactionValue.abs();
+    syncAmountFieldFromTransactionValue();
+  }
+
   void onTransactionTypeChanged(TransactionType newType) {
     if (newType == transactionType) return;
+
+    if (transactionType.isTransfer) _pauseTransferAmounts();
     if (newType != TransactionType.expense) {
       _importedPurchaseCurrency = null;
       if (showsPurchaseReceipt) setPurchaseCurrency(null);
@@ -732,9 +768,8 @@ class TransactionFormController extends ChangeNotifier {
 
     transactionType = newType;
     _clearIneligibleSavingsAccount();
-    if (transactionType.isTransfer && transactionValue.isNegative) {
-      transactionValue = transactionValue * -1;
-    }
+    if (transactionType.isTransfer) _resumeTransferAmounts();
+
     if (selectedCategory != null &&
         !transactionType.isTransfer &&
         !selectedCategory!.type.matchWithTransactionType(transactionType)) {
@@ -938,6 +973,34 @@ class TransactionFormController extends ChangeNotifier {
     return amount.roundWithDecimals(account.currency.decimalPlaces);
   }
 
+  Future<double?> _transferCreditToSave({
+    required Account source,
+    required Account destination,
+    required double debit,
+    required MoneyTransaction? original,
+  }) async {
+    final credit = valueInDestinyToNumber;
+    if (credit == null && source.currencyId == destination.currencyId) {
+      return null;
+    }
+
+    // Preserve the stored representation, including an implicit equal credit.
+    if (original != null &&
+        original.accountID == source.id &&
+        original.receivingAccountID == destination.id &&
+        original.value == debit &&
+        original.transferCredit == credit) {
+      return original.valueInDestiny;
+    }
+
+    return _transferAmount(
+      credit ?? debit * await transferRate.first,
+      destination,
+      savedAmount: credit == null ? null : original?.transferCredit,
+      savedAccount: original?.receivingAccount,
+    );
+  }
+
   Future<void> submitForm(BuildContext context) async {
     if (isSecurityTradeInvestment) {
       await _submitSecurityTrade(context);
@@ -1032,20 +1095,18 @@ class TransactionFormController extends ChangeNotifier {
         ? effectiveTransferToAccount
         : null;
     if (transferTo != null) {
-      final credit = valueInDestinyToNumber;
-      if (credit != null || transferTo.currencyId != postingFrom.currencyId) {
-        valueInDestiny = _transferAmount(
-          credit ?? signedValue * await transferRate.first,
-          transferTo,
-          savedAmount: credit == null ? null : original?.valueInDestiny,
-          savedAccount: original?.receivingAccount,
+      valueInDestiny = await _transferCreditToSave(
+        source: postingFrom,
+        destination: transferTo,
+        debit: signedValue,
+        original: original,
+      );
+      if (valueInDestiny != null &&
+          (!valueInDestiny.isFinite || valueInDestiny <= 0)) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.transaction.form.validators.zero),
         );
-        if (!valueInDestiny.isFinite || valueInDestiny <= 0) {
-          MonekinSnackbar.warning(
-            SnackbarParams(t.transaction.form.validators.zero),
-          );
-          return;
-        }
+        return;
       }
     }
 
@@ -1308,9 +1369,9 @@ class TransactionFormController extends ChangeNotifier {
       transactionValue = transactionValue * -1;
     }
 
-    valueInDestinyController.text =
-        transaction.valueInDestiny?.abs().toString() ?? '';
-    _customTransferAmounts = transaction.valueInDestiny != null;
+    final credit = transaction.transferCredit;
+    valueInDestinyController.text = credit?.abs().toString() ?? '';
+    _customTransferAmounts = credit != null;
 
     syncAmountFieldFromTransactionValue();
   }
@@ -1434,7 +1495,9 @@ class TransactionFormController extends ChangeNotifier {
   void setTransferAccount(Account? a) {
     final previous = transferAccount;
     transferAccount = a;
-    if (previous != null && previous.currencyId != a?.currencyId) {
+    if (transactionType.isTransfer &&
+        previous != null &&
+        previous.currencyId != a?.currencyId) {
       _transferCurrencyChanged(isSource: dualLegFlowReversed);
     }
     _safeNotify();

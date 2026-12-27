@@ -390,13 +390,15 @@ class CsvTransactionParser {
         final key = match.transferId ?? bucket(match.tx.date);
         incoming[key]!.remove(match);
 
+        final sameCurrency =
+            out.tx.accountCurrency?.toUpperCase() ==
+            match.tx.accountCurrency?.toUpperCase();
+        final sameAmount = out.tx.amount == match.tx.amount;
         paired[out.index] = out.tx.asTransfer(
           match.tx.accountName,
           toGroupName: match.tx.accountGroupName,
           toCurrency: match.tx.accountCurrency,
-          valueInDestiny: match.tx.amount == out.tx.amount
-              ? null
-              : match.tx.amount,
+          valueInDestiny: sameCurrency && sameAmount ? null : match.tx.amount,
         );
         paired[match.index] = null;
       }

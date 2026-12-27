@@ -28,6 +28,154 @@ import 'transaction_groups_test.dart' show expense, showBody, tile;
 void main() {
   useIsolatedAppDatabase();
 
+  Future<void> saveNote(
+    WidgetTester tester,
+    TransactionFormController form,
+  ) async {
+    addTearDown(form.dispose);
+
+    await tester.pumpWidget(
+      TranslationProvider(
+        child: MaterialApp(
+          navigatorKey: rootNavigatorKey,
+          scaffoldMessengerKey: snackbarKey,
+          home: const Scaffold(),
+        ),
+      ),
+    );
+    const key = ValueKey('edit-note');
+    unawaited(
+      rootNavigatorKey.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(key: key)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byKey(key));
+    form.notesController.text = 'Paid';
+    await tester.runAsync(() => form.submitForm(context));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a legacy equal credit is displayed and kept on a note edit', (
+    tester,
+  ) async {
+    final db = AppDB.instance;
+    final service = TransactionService.instance;
+    final wallet = expense('Wallet', 1).account;
+    final form = (await tester.runAsync(() async {
+      for (final code in ['USD', 'EUR']) {
+        await db
+            .into(db.accounts)
+            .insert(wallet.copyWith(id: code, name: code, currencyId: code));
+      }
+      await db
+          .into(db.exchangeRates)
+          .insert(
+            ExchangeRateInDB(
+              id: 'eur-rate',
+              currencyCode: 'EUR',
+              date: DateTime(2026, 1),
+              exchangeRate: 1 / 0.9,
+            ),
+          );
+      await service.insertTransaction(
+        TransactionInDB(
+          id: 'legacy',
+          type: TransactionType.transfer,
+          date: DateTime(2026, 2),
+          accountID: 'USD',
+          receivingAccountID: 'EUR',
+          value: 100,
+          isHidden: false,
+        ),
+      );
+      final transfer = (await service.getTransactionById('legacy').first)!;
+      expect(transfer.exchange!.received, 100);
+      return TransactionFormController(transactionToEdit: transfer)
+        ..initialize();
+    }))!;
+
+    expect(form.customTransferAmounts, isTrue);
+    expect(form.valueInDestinyToNumber, 100);
+    await saveNote(tester, form);
+
+    final saved = (await tester.runAsync(
+      () => service.getTransactionById('legacy').first,
+    ))!;
+    expect(
+      (saved.notes, saved.value, saved.transferCredit),
+      ('Paid', 100, 100),
+    );
+    expect(saved.valueInDestiny, form.transactionToEdit!.valueInDestiny);
+  });
+
+  for (final reversed in [false, true]) {
+    for (final top in [true, false]) {
+      test(
+        'returning to Transfer checks both currencies (reverse=$reversed, top=$top)',
+        () {
+          final wallet = expense('Wallet', 1).account;
+          final euro = Currency(code: 'EUR', name: 'Euro', symbol: '€');
+          final yen = Currency(
+            code: 'JPY',
+            name: 'Yen',
+            symbol: '¥',
+            decimalPlaces: 0,
+          );
+          final form = TransactionFormController()
+            ..transactionType = TransactionType.transfer
+            ..fromAccount = wallet
+            ..transferAccount = Account.fromDB(
+              wallet.copyWith(id: 'euro', currencyId: 'EUR'),
+              euro,
+            );
+          addTearDown(form.dispose);
+          if (reversed) form.toggleDualLegFlowDirection();
+          form
+            ..setCustomTransferAmounts(true)
+            ..applyTransferSourceAmount(90)
+            ..applyTransferDestinationAmount(100, defaultDestinationAmount: 99)
+            ..onTransactionTypeChanged(TransactionType.income);
+
+          final change = top ? form.setFromAccount : form.setTransferAccount;
+          change(null);
+          change(
+            Account.fromDB(wallet.copyWith(id: 'yen', currencyId: 'JPY'), yen),
+          );
+          form.onTransactionTypeChanged(TransactionType.transfer);
+          final sourceChanged = top != reversed;
+          expect(form.transactionValue, sourceChanged ? 0 : 90);
+          expect(form.valueInDestinyToNumber, sourceChanged ? 100 : null);
+        },
+      );
+    }
+  }
+
+  test(
+    'a same-currency account change keeps the credit pinned across tabs',
+    () {
+      final wallet = expense('Wallet', 1).account;
+      final form = TransactionFormController()
+        ..transactionType = TransactionType.transfer
+        ..fromAccount = wallet
+        ..transferAccount = Account.fromDB(
+          wallet.copyWith(id: 'other'),
+          wallet.currency,
+        )
+        ..setCustomTransferAmounts(true)
+        ..applyTransferSourceAmount(20)
+        ..applyTransferDestinationAmount(19, defaultDestinationAmount: 20)
+        ..onTransactionTypeChanged(TransactionType.expense)
+        ..setFromAccount(
+          Account.fromDB(wallet.copyWith(id: 'new'), wallet.currency),
+        )
+        ..onTransactionTypeChanged(TransactionType.transfer)
+        ..applyTransferSourceAmount(25);
+      addTearDown(form.dispose);
+      expect(form.valueInDestinyToNumber, 19);
+    },
+  );
+
   testWidgets(
     'a notes edit preserves both transfer amounts after a precision change',
     (tester) async {
@@ -70,28 +218,7 @@ void main() {
         return TransactionFormController(transactionToEdit: saved)
           ..initialize();
       }))!;
-      addTearDown(form.dispose);
-
-      await tester.pumpWidget(
-        TranslationProvider(
-          child: MaterialApp(
-            navigatorKey: rootNavigatorKey,
-            scaffoldMessengerKey: snackbarKey,
-            home: const Scaffold(),
-          ),
-        ),
-      );
-      const key = ValueKey('edit-note');
-      unawaited(
-        rootNavigatorKey.currentState!.push<void>(
-          MaterialPageRoute(builder: (_) => const Scaffold(key: key)),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final context = tester.element(find.byKey(key));
-      form.notesController.text = 'Paid';
-      await tester.runAsync(() => form.submitForm(context));
-      await tester.pumpAndSettle();
+      await saveNote(tester, form);
 
       final updated = (await tester.runAsync(
         () => service.getTransactionById('precise').first,

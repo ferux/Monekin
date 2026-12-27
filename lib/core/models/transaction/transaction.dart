@@ -88,6 +88,15 @@ class MoneyTransaction extends TransactionInDB {
   bool get isIncomeOrExpense => type.isIncomeOrExpense;
   bool get isInvestment => type.isInvestment;
 
+  /// Older transfers can omit the credit when the two amounts were equal.
+  /// The ledger uses the debit in that case, even across currencies.
+  double? get transferCredit {
+    final destination = receivingAccount;
+    if (!isTransfer || destination == null) return null;
+    if (destination.currencyId == account.currencyId) return valueInDestiny;
+    return valueInDestiny ?? value;
+  }
+
   TransactionExchange? get exchange {
     final destination = receivingAccount;
     if (isTransfer && destination != null) {
@@ -95,7 +104,7 @@ class MoneyTransaction extends TransactionInDB {
         source: account.currency,
         sent: value,
         destination: destination.currency,
-        received: valueInDestiny,
+        received: transferCredit,
       );
     }
 
