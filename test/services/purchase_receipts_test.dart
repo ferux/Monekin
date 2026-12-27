@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/transactions/form/state/transaction_form_controller.dart';
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/models/account/account.dart';
@@ -16,6 +17,8 @@ import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction_exchange.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
+import 'package:monekin/i18n/generated/translations.g.dart';
 
 void main() {
   late AppDB db;
@@ -90,6 +93,37 @@ void main() {
   });
 
   tearDown(() => db.close());
+
+  test(
+    'removing tags from a stale selection keeps the entire selection unchanged',
+    () async {
+      final tags = TagService.forTesting(db);
+      for (final id in ['first', 'second']) {
+        await service.saveTransactionWithDetails(
+          expense().copyWith(id: id),
+          isEdit: false,
+          tagIds: ['shopping'],
+        );
+      }
+      await service.deleteTransaction('second');
+
+      await expectLater(
+        tags.replaceTransactionTags({'first': [], 'second': []}),
+        throwsA(
+          isA<MissingTransactionException>().having(
+            (error) => transactionWriteError(t, error).title,
+            'message',
+            t.transaction.list.transaction_missing,
+          ),
+        ),
+      );
+      final first = (await service.getTransactionById('first').first)!;
+      expect(first.tags.single.id, 'shopping');
+
+      await tags.replaceTransactionTags({'first': []});
+      expect((await service.getTransactionById('first').first)!.tags, isEmpty);
+    },
+  );
 
   test('an exchange needs two valid amounts in different currencies', () {
     for (final amount in [null, 0.0, -1.0, double.infinity, double.nan]) {
