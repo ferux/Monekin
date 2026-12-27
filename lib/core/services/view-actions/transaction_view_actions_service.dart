@@ -7,6 +7,7 @@ import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/list_tile_action_item.dart';
@@ -164,12 +165,8 @@ class TransactionViewActionService {
         MonekinSnackbar.success(
           SnackbarParams(t.transaction.duplicate_success),
         );
-      } on SavingsAccountException {
-        MonekinSnackbar.error(
-          SnackbarParams(t.ferux_links.savings_transfer_only),
-        );
       } catch (error) {
-        MonekinSnackbar.error(SnackbarParams.fromError(error));
+        MonekinSnackbar.error(transactionWriteError(t, error));
       }
     });
   }

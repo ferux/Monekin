@@ -9,6 +9,7 @@ import 'package:monekin/core/models/category/category.dart';
 import 'package:monekin/core/models/tags/tag.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/widgets/modal_container.dart';
 import 'package:monekin/core/presentation/widgets/outlined_button_stacked.dart';
 import 'package:monekin/core/routes/route_utils.dart';
@@ -195,18 +196,7 @@ class BulkEditTransactionModal extends StatelessWidget {
           onSuccess();
         })
         .catchError((err) {
-          MonekinSnackbar.error(switch (err) {
-            SavingsAccountException() => SnackbarParams(
-              t.ferux_links.savings_transfer_only,
-            ),
-            MissingTransactionException() => SnackbarParams(
-              t.transaction.list.transaction_missing,
-            ),
-            LinkedRecurrenceException() => SnackbarParams(
-              t.ferux_links.unlink_before_repeat,
-            ),
-            _ => SnackbarParams.fromError(err),
-          });
+          MonekinSnackbar.error(transactionWriteError(t, err));
         });
   }
 }

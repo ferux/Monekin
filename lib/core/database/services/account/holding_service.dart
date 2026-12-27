@@ -18,6 +18,10 @@ import 'package:rxdart/rxdart.dart';
 
 part 'portfolio_refresh.dart';
 
+class FutureTradeException implements Exception {
+  const FutureTradeException();
+}
+
 /// Manages [holdings] (positions of a [security] inside an account) using a
 /// weighted-average cost basis, and records the matching cash trades.
 class HoldingService {
@@ -631,6 +635,12 @@ class HoldingService {
             TransactionStatus.pending,
           ]));
 
+  /// Stored holdings are rebuilt on writes. A posted trade must already be
+  /// effective, otherwise it would need a scheduled rebuild when it falls due.
+  static void validateTradeDate(DateTime date) {
+    if (date.isAfter(DateTime.now())) throw const FutureTradeException();
+  }
+
   /// Replays every security trade of the (account, security) pair in date order
   /// and returns the resulting position: buys move the weighted-average cost,
   /// sells only shrink the quantity, and a position that closes leaves a
@@ -1186,6 +1196,8 @@ class HoldingService {
     String? title,
     String? notes,
   }) async {
+    validateTradeDate(date);
+
     await db
         .into(db.transactions)
         .insert(

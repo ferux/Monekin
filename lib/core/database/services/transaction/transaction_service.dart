@@ -167,6 +167,14 @@ class TransactionService {
       if (previous == null) return 0;
     }
 
+    if (transaction.type.isInvestment &&
+        transaction.securityID != null &&
+        transaction.intervalPeriod == null &&
+        transaction.status != TransactionStatus.pending &&
+        transaction.status != TransactionStatus.voided) {
+      HoldingService.validateTradeDate(transaction.date);
+    }
+
     if (transaction.type.isIncomeOrExpense || purchaseReceipt != null) {
       final account = await (db.select(
         db.accounts,

@@ -7,6 +7,7 @@ import 'package:monekin/core/database/services/exchange-rate/exchange_rate_servi
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
 import 'package:monekin/core/routes/route_utils.dart';
@@ -172,8 +173,8 @@ Future<void> _payTransaction(
       );
       if (updated <= 0) return;
     }
-  } on SavingsAccountException {
-    MonekinSnackbar.error(SnackbarParams(t.ferux_links.savings_transfer_only));
+  } catch (error) {
+    MonekinSnackbar.error(transactionWriteError(t, error));
     return;
   }
 

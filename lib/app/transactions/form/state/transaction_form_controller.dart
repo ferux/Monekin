@@ -39,6 +39,7 @@ import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/models/transaction/transaction_type.enum.dart';
 import 'package:monekin/core/presentation/animations/shake_widget.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
@@ -1098,21 +1099,13 @@ class TransactionFormController extends ChangeNotifier {
           isEditMode ? t.transaction.edit_success : t.transaction.new_success,
         ),
       );
-    } on MissingTransactionException {
-      MonekinSnackbar.error(
-        SnackbarParams(t.transaction.list.transaction_missing),
-      );
-    } on LinkedRecurrenceException {
-      MonekinSnackbar.error(SnackbarParams(t.ferux_links.unlink_before_repeat));
-    } on SavingsAccountException {
-      MonekinSnackbar.error(
-        SnackbarParams(t.ferux_links.savings_transfer_only),
-      );
     } catch (error) {
       MonekinSnackbar.error(
-        parentTransaction != null
-            ? SnackbarParams(t.ferux_links.save_error)
-            : SnackbarParams.fromError(error),
+        transactionWriteError(
+          t,
+          error,
+          fallback: parentTransaction == null ? null : t.ferux_links.save_error,
+        ),
       );
     }
   }
@@ -1199,12 +1192,7 @@ class TransactionFormController extends ChangeNotifier {
     try {
       if (isEditMode) {
         final updated = await TransactionService.instance.updateTransaction(tx);
-        if (updated == 0) {
-          MonekinSnackbar.error(
-            SnackbarParams(t.transaction.list.transaction_missing),
-          );
-          return;
-        }
+        if (updated == 0) throw const MissingTransactionException();
       } else {
         await TransactionService.instance.insertTransaction(tx);
       }
@@ -1222,10 +1210,8 @@ class TransactionFormController extends ChangeNotifier {
           isEditMode ? t.transaction.edit_success : t.transaction.new_success,
         ),
       );
-    } on LinkedRecurrenceException {
-      MonekinSnackbar.error(SnackbarParams(t.ferux_links.unlink_before_repeat));
     } catch (error) {
-      MonekinSnackbar.error(SnackbarParams.fromError(error));
+      MonekinSnackbar.error(transactionWriteError(t, error));
     }
   }
 

@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
@@ -160,6 +161,110 @@ void main() {
       await insertAccount(accountId, AccountTrackingMode.transactions);
       await insertSecurity(securityId, currentPrice: 10);
     });
+
+    test(
+      'a future trade stays pending until accepted today or confirmed when due',
+      () async {
+        await db
+            .into(db.currencies)
+            .insert(
+              const CurrencyInDB(
+                code: 'USD',
+                symbol: r'$',
+                name: 'US Dollar',
+                decimalPlaces: 2,
+                isDefault: true,
+                type: 0,
+              ),
+            );
+        final now = DateTime.now();
+        await insertTrade(
+          quantity: 2,
+          price: 10,
+          date: now.add(const Duration(days: 2)),
+          status: TransactionStatus.pending,
+        );
+        final pending = await db.select(db.transactions).getSingle();
+        final due = pending.copyWith(
+          id: 'due',
+          date: now.subtract(const Duration(days: 1)),
+        );
+        await transactions.insertTransaction(due);
+
+        await expectLater(
+          transactions.updateTransactions([
+            for (final trade in [due, pending])
+              trade.copyWith(status: const Value(TransactionStatus.reconciled)),
+          ]),
+          throwsA(isA<FutureTradeException>()),
+        );
+        await expectLater(
+          transactions.updateStatus(pending.id, null),
+          throwsA(isA<FutureTradeException>()),
+        );
+        final selection = await db.select(db.transactions).get();
+        expect(
+          selection.map((t) => t.status),
+          everyElement(TransactionStatus.pending),
+        );
+        expect(await service.getHoldingsForAccount(accountId).first, isEmpty);
+
+        final saved = (await transactions
+            .getTransactionById(pending.id)
+            .first)!;
+        await transactions.updateTransaction(
+          buildAcceptedTransaction(saved, datetime: now),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          2,
+        );
+        expect(
+          (await transactions.getTransactionById(pending.id).first)!.date,
+          now,
+        );
+        await transactions.updateStatus(due.id, TransactionStatus.reconciled);
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          4,
+        );
+      },
+    );
+
+    test(
+      'moving a posted buy into the future leaves its position and date intact',
+      () async {
+        final now = DateTime.now();
+        await service.buy(
+          accountId: accountId,
+          securityId: securityId,
+          quantity: 2,
+          pricePerUnit: 10,
+          date: now,
+        );
+        final trade = await db.select(db.transactions).getSingle();
+        final later = now.add(const Duration(days: 1));
+        await expectLater(
+          transactions.updateTransactions([trade.copyWith(date: later)]),
+          throwsA(isA<FutureTradeException>()),
+        );
+        expect((await db.select(db.transactions).getSingle()).date, trade.date);
+        await expectLater(
+          service.buy(
+            accountId: accountId,
+            securityId: securityId,
+            quantity: 1,
+            pricePerUnit: 10,
+            date: later,
+          ),
+          throwsA(isA<FutureTradeException>()),
+        );
+        expect(
+          (await service.getHolding(accountId, securityId).first)!.quantity,
+          2,
+        );
+      },
+    );
 
     test('bulk void and single status changes rebuild the position', () async {
       for (final day in [1, 2]) {

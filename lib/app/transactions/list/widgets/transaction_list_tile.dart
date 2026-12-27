@@ -4,7 +4,6 @@ import 'package:intl/intl.dart';
 import 'package:monekin/app/transactions/details/transaction_details.page.dart';
 import 'package:monekin/app/transactions/form/transaction_form.page.dart';
 import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
-import 'package:monekin/core/database/services/transaction/transaction_service.dart';
 import 'package:monekin/core/database/services/user-setting/enum/transaction-swipe-actions.enum.dart';
 import 'package:monekin/core/database/services/user-setting/user_setting_service.dart';
 import 'package:monekin/core/extensions/color.extensions.dart';
@@ -16,6 +15,7 @@ import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/presentation/animations/animated_expanded.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
+import 'package:monekin/core/presentation/helpers/transaction_write_error.dart';
 import 'package:monekin/core/presentation/theme.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
@@ -819,10 +819,8 @@ Future<bool> executeTransactionSwipeAction(
         final updated = await TransactionViewActionService()
             .updateTransactionStatus(transaction.id, newTrStatus);
         if (updated == 0) return false;
-      } on SavingsAccountException {
-        MonekinSnackbar.error(
-          SnackbarParams(t.ferux_links.savings_transfer_only),
-        );
+      } catch (error) {
+        MonekinSnackbar.error(transactionWriteError(t, error));
         return false;
       }
 
