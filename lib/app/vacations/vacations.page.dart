@@ -10,15 +10,17 @@ import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
 
 class VacationsPage extends StatefulWidget {
-  const VacationsPage({super.key});
+  const VacationsPage({super.key, this.clock = DateTime.now});
+
+  final DateTime Function() clock;
 
   @override
   State<VacationsPage> createState() => _VacationsPageState();
 }
 
 class _VacationsPageState extends State<VacationsPage> {
-  final _today = VacationDay();
-  final _vacations = VacationService.instance.watchVacations();
+  late final _today = VacationDay(clock: widget.clock);
+  final _vacations = VacationService.instance.watchSchedule();
 
   @override
   void dispose() {
@@ -38,14 +40,15 @@ class _VacationsPageState extends State<VacationsPage> {
         onPressed: () =>
             RouteUtils.showResponsiveForm(const VacationFormPage()),
       ),
-      body: StreamBuilder<List<Vacation>>(
+      body: StreamBuilder<VacationSchedule>(
         stream: _vacations,
         builder: (context, snapshot) {
-          final trips = snapshot.data ?? const <Vacation>[];
+          final trips = snapshot.data?.trips ?? const <Vacation>[];
           return ValueListenableBuilder<DateTime>(
             valueListenable: _today,
             builder: (context, today, _) {
-              final current = trips.where((trip) => trip.includesDate(today));
+              final current =
+                  snapshot.data?.activeAt(today).trips ?? const <Vacation>[];
               final upcoming =
                   trips.where((trip) => trip.startDate.isAfter(today)).toList()
                     ..sort((a, b) => a.startDate.compareTo(b.startDate));

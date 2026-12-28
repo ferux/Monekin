@@ -136,6 +136,9 @@
     "csv_missing_credit": "Cross-currency transfers missing the amount received ({{count}}). Import paused. In a generic CSV, remove the To Account column. Use two rows with the same date and time and set Type to Transfer on both. Enter a negative debit and a positive credit, each with its own account and currency."
   },
   "FERUX_FX": {
+    "enter_transfer_credit": "No exchange rate for this date. Enter the amount received manually.",
+    "enter_trade_total": "No exchange rate for this date. Enter the amount in the account currency.",
+    "recurring_trade_rate_missing": "Add an exchange rate for the payment date before confirming this trade.",
     "currency_edit_locked": "This currency is in use. You can still change its name and symbol.",
     "currency_in_use": "This currency is still in use. Removing it would affect saved data or your preferred currency.",
     "effective_rate": "Effective rate",
@@ -180,6 +183,8 @@
     "load_error": "Couldn’t load transactions. Try again."
   },
   "FERUX_PORTFOLIO": {
+    "invalid_number": "Enter a valid number",
+    "save_error": "Couldn’t save the snapshot. Try again.",
     "currency_locked": "This account has snapshots. Create another account to use a different currency.",
     "currency_mismatch": "The last snapshot uses another currency. Save a manual snapshot with the current cash balance before refreshing.",
     "edit_positions": "Edit positions",
@@ -718,6 +723,7 @@
       },
       "shown": "shown",
       "transaction_missing": "A transaction no longer exists. No changes were saved. Refresh the list and try again.",
+      "stale_payment": "This payment has already been processed or changed. Refresh the transaction and try again.",
       "write_failed": "Couldn’t save the changes. Check the transactions and try again.",
       "category_unavailable": "Only income and expenses can have categories. Remove transfers and investments from the selection and try again.",
       "future_trade": "This trade is scheduled for a future date. Wait until it’s due or choose “{{action}}” to record it today.",
@@ -1433,6 +1439,7 @@
       "units_available": "{{quantity}} available",
       "not_enough_units": "You do not hold that many units",
       "opening_position": "Opening position",
+      "cash_movement": "Cash movement",
       "add_position": "Add position",
       "positions_history": "Position history",
       "edit_snapshot": "Edit snapshot",

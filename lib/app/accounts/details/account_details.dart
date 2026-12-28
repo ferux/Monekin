@@ -528,7 +528,6 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
       context,
       account: account,
       snapshotToEdit: current,
-      prefillPositions: current?.positions,
     );
   }
 

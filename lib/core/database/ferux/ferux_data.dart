@@ -1,5 +1,7 @@
 import 'package:monekin/core/database/app_db.dart';
 
+const snapshotCashAnchorPrefix = 'snapshotCashAnchor:';
+
 Future<void> deleteOrphanedFeruxData(AppDB db) async {
   await db.customUpdate(
     '''
@@ -70,6 +72,19 @@ Future<void> deleteOrphanedFeruxData(AppDB db) async {
   await db.customUpdate(
     '''
     DELETE FROM ferux_settings
+    WHERE key GLOB '$snapshotCashAnchorPrefix*'
+      AND NOT EXISTS (
+        SELECT 1 FROM accountSnapshots s
+        WHERE s.accountID = ferux_settings.value
+          AND ferux_settings.key = '$snapshotCashAnchorPrefix' || s.id
+      )
+  ''',
+    updates: {db.accountSnapshots},
+  );
+
+  await db.customUpdate(
+    '''
+    DELETE FROM ferux_settings
     WHERE key IN ('vacationTagId', 'rememberedVacationTagId')
       AND NOT EXISTS (
         SELECT 1 FROM tags WHERE tags.id = ferux_settings.value
@@ -98,5 +113,8 @@ Future<void> clearFeruxData(AppDB db) async {
     updates: {db.transactions},
   );
   await db.customUpdate('DELETE FROM ferux_vacations', updates: {db.tags});
-  await db.customUpdate('DELETE FROM ferux_settings', updates: {db.tags});
+  await db.customUpdate(
+    'DELETE FROM ferux_settings',
+    updates: {db.tags, db.accountSnapshots},
+  );
 }

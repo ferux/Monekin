@@ -51,6 +51,8 @@ typedef ExpensePrefill = ({
   String? merchant,
 });
 
+enum _TradeTotalMode { automatic, manual, checkingSaved, savedAutomatic }
+
 class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
@@ -73,7 +75,7 @@ class TransactionFormController extends ChangeNotifier {
     valueInDestinyController.addListener(_onValueInDestinyTextChanged);
     quantityController.addListener(_onTradeFieldChanged);
     priceController.addListener(_onTradeFieldChanged);
-    tradeTotalController.addListener(_safeNotify);
+    tradeTotalController.addListener(_onTradeTotalChanged);
   }
 
   final TransactionType? _mode;
@@ -107,7 +109,10 @@ class TransactionFormController extends ChangeNotifier {
   final TextEditingController purchaseAmountController =
       TextEditingController();
   Currency? purchaseCurrency;
-  Currency? _importedPurchaseCurrency;
+  // The receipt can be implicit when its currency matches the account.
+  Currency? _purchaseSourceCurrency;
+  ({String? currency, double charge, bool estimated, DateTime date})?
+  _pausedPurchase;
   bool isPurchaseChargeEstimated = false;
   bool isEstimatingPurchaseCharge = false;
   int _purchaseEstimateRequest = 0;
@@ -161,13 +166,13 @@ class TransactionFormController extends ChangeNotifier {
   // With the same currency the cash is always quantity × price, so the average
   // cost (which ignores the fees) stays consistent with it.
   final TextEditingController tradeTotalController = TextEditingController();
-  bool _customTradeTotal = false;
+  _TradeTotalMode _tradeTotalMode = _TradeTotalMode.automatic;
 
-  /// An edited trade starts with its saved total. It only counts as typed by
-  /// the user if it is not the one the form would have computed.
-  bool _checkSavedTradeTotal = false;
+  bool _syncingTradeTotal = false;
   CurrencyInDB? _securityCurrency;
-  double _securityToAccountRate = 1;
+  int _tradeRateRequest = 0;
+  StreamSubscription<double?>? _tradeRateSubscription;
+  double? _securityToAccountRate;
 
   /// True for a security trade (type N with a securityID): when creating one
   /// (opened with the investment mode) or editing an existing one.
@@ -175,6 +180,14 @@ class TransactionFormController extends ChangeNotifier {
     final edit = _transactionToEdit;
     if (edit == null) return _mode == TransactionType.investment;
     return edit.type == TransactionType.investment && edit.securityID != null;
+  }
+
+  bool get isOpeningPosition {
+    final edit = _transactionToEdit;
+    return isSecurityTradeInvestment &&
+        edit != null &&
+        edit.value == 0 &&
+        (edit.quantity ?? 0) > 0;
   }
 
   SecurityInDB? get security => _security;
@@ -203,14 +216,21 @@ class TransactionFormController extends ChangeNotifier {
         security.currencyId != account.currencyId;
   }
 
-  bool get isTradeTotalCustom => _customTradeTotal;
+  bool get isTradeTotalCustom => switch (_tradeTotalMode) {
+    _TradeTotalMode.manual || _TradeTotalMode.checkingSaved => true,
+    _TradeTotalMode.automatic => _securityToAccountRate == null,
+    _TradeTotalMode.savedAutomatic =>
+      _convertedTradeTotal(securityTradeTotal) != securityTradeCashAmount,
+  };
 
   /// The stored rate from the security currency to the account one.
-  double get securityToAccountRate => _securityToAccountRate;
+  double? get securityToAccountRate => _securityToAccountRate;
 
   /// What the trade is worth at the stored rate, in the account currency.
-  double get securityTradeConvertedValue =>
-      securityTradeTotal * _securityToAccountRate;
+  double? get securityTradeConvertedValue {
+    final rate = _securityToAccountRate;
+    return rate == null ? null : securityTradeTotal * rate;
+  }
 
   /// The rate the user really got: what moved in the account currency over
   /// what the trade is worth in the security one. Null until both are known.
@@ -223,14 +243,17 @@ class TransactionFormController extends ChangeNotifier {
   /// How much more the trade cost (or less it brought) than at the stored rate,
   /// in the account currency: fees and the exchange spread together. Positive
   /// is a loss, whether buying or selling.
-  double get securityTradeExtraCost {
-    final difference = securityTradeCashAmount - securityTradeConvertedValue;
+  double? get securityTradeExtraCost {
+    final converted = securityTradeConvertedValue;
+    if (converted == null) return null;
+    final difference = securityTradeCashAmount - converted;
     return securityTradeIsBuy ? difference : -difference;
   }
 
   /// The cash of the trade, in the account currency: quantity × price, or the
   /// total of [tradeTotalController] when the currencies differ.
   double get securityTradeCashAmount {
+    if (isOpeningPosition) return 0;
     if (!isTradeCurrencyMismatch) return securityTradeTotal;
     return double.tryParse(
           tradeTotalController.text.trim().replaceAll(',', '.'),
@@ -238,21 +261,62 @@ class TransactionFormController extends ChangeNotifier {
         0;
   }
 
+  double? _convertedTradeTotal(double total) {
+    final rate = _securityToAccountRate;
+    if (rate == null) return null;
+
+    final converted = total * rate;
+    if (!converted.isFinite) return null;
+    return converted.roundWithDecimals(fromAccount!.currency.decimalPlaces);
+  }
+
   void _syncTradeTotal() {
-    if (_customTradeTotal || !isTradeCurrencyMismatch) return;
-    final decimals = fromAccount?.currency.decimalPlaces ?? 2;
-    tradeTotalController.text = _plainNumber(
-      double.parse(
-        (securityTradeTotal * _securityToAccountRate).toStringAsFixed(decimals),
-      ),
-    );
+    if (!isTradeCurrencyMismatch || _tradeTotalMode == _TradeTotalMode.manual) {
+      return;
+    }
+
+    final edit = _transactionToEdit;
+    final savedQuantity = edit?.quantity?.abs();
+    final savedPrice = edit?.pricePerUnit;
+    if (edit != null && _tradeTotalMode == _TradeTotalMode.checkingSaved) {
+      if (_securityToAccountRate == null) return;
+      if (savedQuantity == null ||
+          savedPrice == null ||
+          _convertedTradeTotal(savedQuantity * savedPrice) != edit.value.abs()) {
+        _tradeTotalMode = _TradeTotalMode.manual;
+        return;
+      }
+      _tradeTotalMode = _TradeTotalMode.savedAutomatic;
+    }
+
+    // A quote refresh alone must never reprice an existing transaction.
+    final keepSaved = edit != null &&
+        _tradeTotalMode == _TradeTotalMode.savedAutomatic &&
+        savedQuantity == securityTradeQuantity &&
+        savedPrice == securityTradePricePerUnit &&
+        DateUtils.isSameDay(edit.date, date);
+    final amount = keepSaved
+        ? edit.value.abs()
+        : _convertedTradeTotal(securityTradeTotal) ?? 0.0;
+
+    _syncingTradeTotal = true;
+    tradeTotalController.text = _plainNumber(amount);
+    _syncingTradeTotal = false;
+  }
+
+  void _onTradeTotalChanged() {
+    if (_syncingTradeTotal) return;
+    _tradeTotalMode = _TradeTotalMode.manual;
+    _safeNotify();
   }
 
   /// With [v], the total can be typed. Without it, it goes back to the amount
   /// converted with the stored exchange rate.
   void setTradeTotalCustom(bool v) {
-    if (_customTradeTotal == v) return;
-    _customTradeTotal = v;
+    if (isTradeTotalCustom == v || (!v && _securityToAccountRate == null)) {
+      return;
+    }
+    _tradeTotalMode = v ? _TradeTotalMode.manual : _TradeTotalMode.automatic;
     if (!v) _syncTradeTotal();
     _safeNotify();
   }
@@ -280,6 +344,8 @@ class TransactionFormController extends ChangeNotifier {
     if (holding != null && holding.quantity > 0) return;
 
     _security = null;
+    _securityCurrency = null;
+    unawaited(_loadTradeCurrencyAndRate());
     _saleLimit = null;
     _safeNotify();
   }
@@ -321,21 +387,34 @@ class TransactionFormController extends ChangeNotifier {
   Account? get effectiveTransferToAccount =>
       _dualLegFlowReversed ? fromAccount : transferAccount;
 
-  /// Rate to convert the transfer amount from the origin to the destination
-  /// currency at [date] (1 when they match or an account is missing).
-  Stream<double> get transferRate {
+  StreamSubscription<double?>? _transferRateSubscription;
+  double? _transferRate;
+  double? get transferRate => _transferRate;
+
+  void _watchTransferRate() {
+    unawaited(_transferRateSubscription?.cancel());
+    _transferRate = null;
+    if (_disposed || !transactionType.isTransfer) return;
+    if (!isEditMode && _formDefaultsFuture == null) return;
+
     final from = effectiveTransferFromAccount;
     final to = effectiveTransferToAccount;
-
-    if (from == null || to == null || from.currency.code == to.currency.code) {
-      return Stream.value(1);
+    if (from == null || to == null) return;
+    if (from.currencyId == to.currencyId) {
+      _transferRate = 1;
+      return;
     }
 
-    return ExchangeRateService.instance.calculateExchangeRate(
-      fromCurrency: from.currency.code,
-      toCurrency: to.currency.code,
-      date: date,
-    );
+    _transferRateSubscription = ExchangeRateService.instance
+        .watchExchangeRate(
+          fromCurrency: from.currencyId,
+          toCurrency: to.currencyId,
+          date: date,
+        )
+        .listen((rate) {
+          _transferRate = rate;
+          _safeNotify();
+        });
   }
 
   MoneyTransaction? get transactionToEdit => _transactionToEdit;
@@ -361,12 +440,11 @@ class TransactionFormController extends ChangeNotifier {
         if (_security != null) _onSecuritySelected(_security!);
         return;
       }
-      _securityTradeIsSell = !edit.value.isNegative;
+      _securityTradeIsSell = (edit.quantity ?? 0) < 0;
       quantityController.text = _plainNumber((edit.quantity ?? 0).abs());
       priceController.text = _plainNumber(edit.pricePerUnit ?? 0);
-      _customTradeTotal = true;
-      _checkSavedTradeTotal = true;
       tradeTotalController.text = _plainNumber(edit.value.abs());
+      _tradeTotalMode = _TradeTotalMode.checkingSaved;
       _fillForm(edit);
       unawaited(_loadSecurity().then((_) => _loadSaleLimit()));
       return;
@@ -377,6 +455,7 @@ class TransactionFormController extends ChangeNotifier {
         edit?.type ?? _mode ?? _defaultTransactionTypeFromSettings();
     if (edit != null) {
       _fillForm(edit);
+      _watchTransferRate();
       return;
     }
 
@@ -449,8 +528,8 @@ class TransactionFormController extends ChangeNotifier {
   void _onSecuritySelected(SecurityInDB security) {
     _security = security;
     _securityCurrency = null;
-    _securityToAccountRate = 1;
-    _customTradeTotal = false;
+    _securityToAccountRate = null;
+    _tradeTotalMode = _TradeTotalMode.automatic;
     priceController.text = _plainNumber(security.currentPrice ?? 0);
     _reloadSaleLimit();
     _safeNotify();
@@ -467,6 +546,11 @@ class TransactionFormController extends ChangeNotifier {
   /// Loads the currency of the security and the rate to the account currency
   /// on the date of the trade.
   Future<void> _loadTradeCurrencyAndRate() async {
+    final request = ++_tradeRateRequest;
+    unawaited(_tradeRateSubscription?.cancel());
+    _securityToAccountRate = null;
+    _syncTradeTotal();
+
     final security = _security;
     final account = fromAccount;
     if (security == null || account == null) return;
@@ -475,37 +559,20 @@ class TransactionFormController extends ChangeNotifier {
     final currency = await CurrencyService.instance
         .getCurrencyByCode(security.currencyId)
         .first;
-    final rate = security.currencyId == account.currencyId
-        ? 1.0
-        : await ExchangeRateService.instance
-              .calculateExchangeRate(
-                fromCurrency: security.currencyId,
-                toCurrency: account.currencyId,
-                date: requestedDate,
-              )
-              .first;
-
-    // Requests can finish out of order: only the one for what is selected now
-    // may set the rate
-    if (_disposed ||
-        _security?.id != security.id ||
-        fromAccount?.currencyId != account.currencyId ||
-        date != requestedDate) {
-      return;
-    }
+    if (_disposed || request != _tradeRateRequest) return;
 
     _securityCurrency = currency;
-    _securityToAccountRate = rate;
-    if (_checkSavedTradeTotal) {
-      _checkSavedTradeTotal = false;
-      if (nearlyEqualMoney(
-        securityTradeConvertedValue,
-        securityTradeCashAmount,
-      )) {
-        _customTradeTotal = false;
-      }
-    }
-    _syncTradeTotal();
+    _tradeRateSubscription = ExchangeRateService.instance
+        .watchExchangeRate(
+          fromCurrency: security.currencyId,
+          toCurrency: account.currencyId,
+          date: requestedDate,
+        )
+        .listen((rate) {
+          _securityToAccountRate = rate;
+          _syncTradeTotal();
+          _safeNotify();
+        });
     _safeNotify();
   }
 
@@ -546,6 +613,8 @@ class TransactionFormController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_transferRateSubscription?.cancel());
+    unawaited(_tradeRateSubscription?.cancel());
     _amountTextController.removeListener(_onAmountFieldTextChanged);
     _amountTextController.dispose();
     purchaseAmountController.dispose();
@@ -555,7 +624,7 @@ class TransactionFormController extends ChangeNotifier {
     quantityController.dispose();
     priceController.removeListener(_onTradeFieldChanged);
     priceController.dispose();
-    tradeTotalController.removeListener(_safeNotify);
+    tradeTotalController.removeListener(_onTradeTotalChanged);
     tradeTotalController.dispose();
     notesController.dispose();
     titleController.dispose();
@@ -590,14 +659,14 @@ class TransactionFormController extends ChangeNotifier {
     try {
       parsed = evaluateExpression(raw);
     } catch (_) {
-      if (showsPurchaseReceipt || _importedPurchaseCurrency != null) {
+      if (showsPurchaseReceipt || _purchaseSourceCurrency != null) {
         transactionValue = 0;
         _safeNotify();
       }
       return;
     }
 
-    transactionValue = _importedPurchaseCurrency != null && !parsed.isFinite
+    transactionValue = _purchaseSourceCurrency != null && !parsed.isFinite
         ? 0
         : parsed;
     _safeNotify();
@@ -611,7 +680,7 @@ class TransactionFormController extends ChangeNotifier {
     _clearEstimatedCharge();
     purchaseAmountController.clear();
     purchaseCurrency = currency;
-    if (_importedPurchaseCurrency != null) _importedPurchaseCurrency = currency;
+    _purchaseSourceCurrency = currency;
     _safeNotify();
   }
 
@@ -729,6 +798,34 @@ class TransactionFormController extends ChangeNotifier {
     }
   }
 
+  void _pausePurchase() {
+    if (_purchaseSourceCurrency == null && expensePrefill == null) return;
+
+    _cancelPurchaseEstimate();
+    _pausedPurchase = (
+      currency: fromAccount?.currencyId,
+      charge: transactionValue,
+      estimated: isPurchaseChargeEstimated,
+      date: date,
+    );
+    isPurchaseChargeEstimated = false;
+  }
+
+  void _resumePurchase() {
+    final draft = _pausedPurchase;
+    if (draft == null) return;
+
+    _pausedPurchase = null;
+    transactionValue = draft.charge;
+    isPurchaseChargeEstimated = draft.estimated;
+    if (draft.currency != fromAccount?.currencyId) {
+      _changePurchaseChargeCurrency(fromAccount?.currencyId);
+    } else if (!DateUtils.isSameDay(draft.date, date)) {
+      _clearEstimatedCharge();
+    }
+    syncAmountFieldFromTransactionValue();
+  }
+
   void _pauseTransferAmounts() {
     final source = effectiveTransferFromAccount?.currencyId;
     _pausedTransfer = (
@@ -763,14 +860,13 @@ class TransactionFormController extends ChangeNotifier {
     if (newType == transactionType) return;
 
     if (transactionType.isTransfer) _pauseTransferAmounts();
-    if (newType != TransactionType.expense) {
-      _importedPurchaseCurrency = null;
-      if (showsPurchaseReceipt) setPurchaseCurrency(null);
-    }
+    if (transactionType == TransactionType.expense) _pausePurchase();
 
     transactionType = newType;
     _clearIneligibleSavingsAccount();
+    _watchTransferRate();
     if (transactionType.isTransfer) _resumeTransferAmounts();
+    if (transactionType == TransactionType.expense) _resumePurchase();
 
     if (selectedCategory != null &&
         !transactionType.isTransfer &&
@@ -784,6 +880,7 @@ class TransactionFormController extends ChangeNotifier {
     if (!transactionType.isTransfer) return;
 
     _dualLegFlowReversed = !_dualLegFlowReversed;
+    _watchTransferRate();
     if (fromAccount?.currencyId != transferAccount?.currencyId) {
       _clearTransferDebit();
     }
@@ -798,7 +895,7 @@ class TransactionFormController extends ChangeNotifier {
     final prefill = expensePrefill;
     if (prefill != null) {
       fromAccount = prefill.account;
-      _importedPurchaseCurrency = prefill.currency;
+      _purchaseSourceCurrency = prefill.currency;
       titleController.text = prefill.merchant ?? '';
       if (prefill.currency.code == prefill.account.currencyId) {
         transactionValue = prefill.amount;
@@ -881,6 +978,7 @@ class TransactionFormController extends ChangeNotifier {
 
     if (parentTransaction != null) {
       date = parentTransaction!.date;
+      _watchTransferRate();
       _safeNotify();
       return;
     }
@@ -925,6 +1023,7 @@ class TransactionFormController extends ChangeNotifier {
       notesController.text = lastTr!.transaction.notes ?? '';
     }
 
+    _watchTransferRate();
     syncAmountFieldFromTransactionValue();
     if (!_disposed) notifyListeners();
   }
@@ -975,36 +1074,79 @@ class TransactionFormController extends ChangeNotifier {
     return amount.roundWithDecimals(account.currency.decimalPlaces);
   }
 
-  Future<double?> _transferCreditToSave({
-    required Account source,
-    required Account destination,
-    required double debit,
-    required MoneyTransaction? original,
-  }) async {
+  MoneyTransaction? get _originalTransfer =>
+      _transactionToEdit?.type.isTransfer == true ? _transactionToEdit : null;
+
+  double get transferDebit {
+    final source = effectiveTransferFromAccount;
+    if (source == null) return transactionValue;
+
+    return _transferAmount(
+      transactionValue,
+      source,
+      savedAmount: _originalTransfer?.value,
+      savedAccount: _originalTransfer?.account,
+    );
+  }
+
+  double? get defaultTransferCredit {
+    final destination = effectiveTransferToAccount;
+    if (destination == null) return null;
+
+    final debit = transferDebit.abs();
+    if (effectiveTransferFromAccount?.currencyId == destination.currencyId) {
+      return debit;
+    }
+    final rate = transferRate;
+    if (rate == null) return null;
+    return (debit * rate).roundWithDecimals(destination.currency.decimalPlaces);
+  }
+
+  // The form and the writer use the same rounded, currently displayed credit.
+  double? get transferCredit {
+    final destination = effectiveTransferToAccount;
     final credit = valueInDestinyToNumber;
-    if (credit == null && source.currencyId == destination.currencyId) {
+    if (credit == null || destination == null) return defaultTransferCredit;
+
+    return _transferAmount(
+      credit,
+      destination,
+      savedAmount: _originalTransfer?.transferCredit,
+      savedAccount: _originalTransfer?.receivingAccount,
+    );
+  }
+
+  double? _transferCreditToSave(Account destination, double credit) {
+    if (valueInDestinyToNumber == null &&
+        effectiveTransferFromAccount?.currencyId == destination.currencyId) {
       return null;
     }
 
     // Preserve the stored representation, including an implicit equal credit.
+    final original = _originalTransfer;
     if (original != null &&
-        original.accountID == source.id &&
+        original.accountID == effectiveTransferFromAccount?.id &&
         original.receivingAccountID == destination.id &&
-        original.value == debit &&
+        original.value == transferDebit &&
         original.transferCredit == credit) {
       return original.valueInDestiny;
     }
-
-    return _transferAmount(
-      credit ?? debit * await transferRate.first,
-      destination,
-      savedAmount: credit == null ? null : original?.transferCredit,
-      savedAccount: original?.receivingAccount,
-    );
+    return credit;
   }
 
   Future<void> submitForm(BuildContext context) async {
     if (isSecurityTradeInvestment) {
+      if (isOpeningPosition) {
+        final title = titleController.text.trim();
+        final opening = _transactionToEdit!.copyWith(
+          title: Value(title.isEmpty ? null : title),
+          notes: Value(
+            notesController.text.isEmpty ? null : notesController.text,
+          ),
+        );
+        await _saveTransaction(context, opening);
+        return;
+      }
       await _submitSecurityTrade(context);
       return;
     }
@@ -1040,16 +1182,8 @@ class TransactionFormController extends ChangeNotifier {
     }
 
     final postingFrom = balanceWarningAccount!;
-    final original = _transactionToEdit?.type.isTransfer == true
-        ? _transactionToEdit
-        : null;
     final amount = transactionType.isTransfer
-        ? _transferAmount(
-            transactionValue,
-            postingFrom,
-            savedAmount: original?.value,
-            savedAccount: original?.account,
-          )
+        ? transferDebit
         : transactionValue;
     if (!amount.isFinite || amount == 0) {
       MonekinSnackbar.warning(
@@ -1097,19 +1231,20 @@ class TransactionFormController extends ChangeNotifier {
         ? effectiveTransferToAccount
         : null;
     if (transferTo != null) {
-      valueInDestiny = await _transferCreditToSave(
-        source: postingFrom,
-        destination: transferTo,
-        debit: signedValue,
-        original: original,
-      );
-      if (valueInDestiny != null &&
-          (!valueInDestiny.isFinite || valueInDestiny <= 0)) {
+      final credit = transferCredit;
+      if (credit == null) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.ferux_fx.enter_transfer_credit),
+        );
+        return;
+      }
+      if (!credit.isFinite || credit <= 0) {
         MonekinSnackbar.warning(
           SnackbarParams(t.transaction.form.validators.zero),
         );
         return;
       }
+      valueInDestiny = _transferCreditToSave(transferTo, credit);
     }
 
     final transactionToPost = TransactionInDB(
@@ -1119,9 +1254,7 @@ class TransactionFormController extends ChangeNotifier {
       accountID: postingFrom.id,
       value: signedValue,
       isHidden: false,
-      status: recurrentRule.isNoRecurrent && date.compareTo(DateTime.now()) > 0
-          ? TransactionStatus.pending
-          : status,
+      status: effectiveStatus,
       notes: notesController.text.isEmpty ? null : notesController.text,
       title: resolvedTitle,
       intervalEach: recurrentRule.intervalEach,
@@ -1138,6 +1271,19 @@ class TransactionFormController extends ChangeNotifier {
       assetID: _transactionToEdit?.assetID,
     );
 
+    await _saveTransaction(
+      context,
+      transactionToPost,
+      purchaseReceipt: purchaseReceipt,
+    );
+  }
+
+  Future<void> _saveTransaction(
+    BuildContext context,
+    TransactionInDB transactionToPost, {
+    PurchaseReceipt? purchaseReceipt,
+  }) async {
+    final t = Translations.of(context);
     final tagIds = tags.map((tag) => tag.id).toList();
     final lastUsedTagIds = reusableTagIds;
     try {
@@ -1149,7 +1295,7 @@ class TransactionFormController extends ChangeNotifier {
         parentId: parentTransaction?.id,
       );
 
-      if (!isEditMode) {
+      if (!isEditMode || isSecurityTradeInvestment) {
         DefaultTransactionValuesService.lastCreatedTransaction.value = (
           transaction: transactionToPost,
           tagIds: lastUsedTagIds,
@@ -1194,7 +1340,19 @@ class TransactionFormController extends ChangeNotifier {
     final price = securityTradePricePerUnit;
     final cash = securityTradeCashAmount;
 
-    if (qty <= 0 || price <= 0 || cash <= 0) {
+    if (isTradeCurrencyMismatch &&
+        _securityToAccountRate == null &&
+        cash <= 0) {
+      MonekinSnackbar.warning(SnackbarParams(t.ferux_fx.enter_trade_total));
+      return;
+    }
+
+    if (!qty.isFinite ||
+        !price.isFinite ||
+        !cash.isFinite ||
+        qty <= 0 ||
+        price <= 0 ||
+        cash <= 0) {
       MonekinSnackbar.warning(
         SnackbarParams(t.transaction.form.validators.zero),
       );
@@ -1235,10 +1393,8 @@ class TransactionFormController extends ChangeNotifier {
       type: TransactionType.investment,
       accountID: account.id,
       value: signedCash,
-      isHidden: false,
-      status: recurrentRule.isNoRecurrent && date.compareTo(DateTime.now()) > 0
-          ? TransactionStatus.pending
-          : status,
+      isHidden: _transactionToEdit?.isHidden ?? false,
+      status: effectiveStatus,
       notes: notesController.text.isEmpty ? null : notesController.text,
       title: resolvedTitle,
       intervalEach: recurrentRule.intervalEach,
@@ -1251,61 +1407,7 @@ class TransactionFormController extends ChangeNotifier {
       pricePerUnit: price,
     );
 
-    try {
-      if (isEditMode) {
-        final updated = await TransactionService.instance.updateTransaction(tx);
-        if (updated == 0) throw const MissingTransactionException();
-      } else {
-        await TransactionService.instance.insertTransaction(tx);
-      }
-
-      await _syncTagsFor(tx);
-
-      DefaultTransactionValuesService.lastCreatedTransaction.value = (
-        transaction: tx,
-        tagIds: tags.map((tag) => tag.id).toList(),
-      );
-
-      RouteUtils.popRoute();
-      MonekinSnackbar.success(
-        SnackbarParams(
-          isEditMode ? t.transaction.edit_success : t.transaction.new_success,
-        ),
-      );
-    } catch (error) {
-      MonekinSnackbar.error(transactionWriteError(t, error));
-    }
-  }
-
-  Future<void> _syncTagsFor(TransactionInDB tx) async {
-    final db = AppDB.instance;
-    final newTrID = tx.id;
-    final existingTags = _transactionToEdit?.tags ?? [];
-
-    final tagsToRemove = existingTags
-        .where(
-          (existingTag) => !tags.any((newTag) => newTag.id == existingTag.id),
-        )
-        .toList();
-    final tagsToAdd = tags
-        .where(
-          (newTag) =>
-              !existingTags.any((existingTag) => existingTag.id == newTag.id),
-        )
-        .toList();
-
-    for (final tag in tagsToRemove) {
-      await (db.delete(db.transactionTags)..where(
-            (tbl) =>
-                tbl.tagID.isValue(tag.id) & tbl.transactionID.isValue(newTrID),
-          ))
-          .go();
-    }
-
-    await TagService.instance.linkTagsToTransaction(
-      transactionId: newTrID,
-      tagIds: tagsToAdd.map((tag) => tag.id).toList(),
-    );
+    if (context.mounted) await _saveTransaction(context, tx);
   }
 
   Color tradeAccent(BuildContext context) => securityTradeIsBuy
@@ -1359,6 +1461,7 @@ class TransactionFormController extends ChangeNotifier {
     transactionType = transaction.type;
     final receipt = transaction.purchaseReceipt;
     if (receipt != null && receipt.currency.code != fromAccount?.currencyId) {
+      _purchaseSourceCurrency = receipt.currency;
       purchaseCurrency = receipt.currency;
       purchaseAmountController.text = _plainNumber(receipt.amount);
       isPurchaseChargeEstimated = receipt.estimatedCharge;
@@ -1423,6 +1526,7 @@ class TransactionFormController extends ChangeNotifier {
   void setDate(DateTime v) {
     final changedPurchaseDate = !DateUtils.isSameDay(date, v);
     date = v;
+    if (transactionType.isTransfer) _watchTransferRate();
     if (_security != null) _reloadSaleLimit();
     if (showsPurchaseReceipt && changedPurchaseDate) {
       _cancelPurchaseEstimate();
@@ -1430,6 +1534,25 @@ class TransactionFormController extends ChangeNotifier {
     }
     _safeNotify();
     if (_security != null) unawaited(_loadTradeCurrencyAndRate());
+  }
+
+  bool get isFuturePayment =>
+      recurrentRule.isNoRecurrent && date.isAfter(DateTime.now());
+
+  TransactionStatus? get effectiveStatus {
+    if (!isFuturePayment) return status;
+
+    // Restored trades can already be posted. A note or tag edit must not
+    // reschedule them. The service validates explicit changes to their status.
+    final original = _transactionToEdit;
+    if (isSecurityTradeInvestment &&
+        original != null &&
+        original.recurrentInfo.isNoRecurrent &&
+        original.date.isAtSameMomentAs(date)) {
+      return status;
+    }
+
+    return TransactionStatus.pending;
   }
 
   void setStatus(TransactionStatus? v) {
@@ -1465,19 +1588,23 @@ class TransactionFormController extends ChangeNotifier {
       } else if (transactionType == TransactionType.expense) {
         _changePurchaseChargeCurrency(a?.currencyId);
       }
+      if (transactionType.isTransfer) _watchTransferRate();
+      if (_security != null) {
+        _tradeTotalMode = _TradeTotalMode.automatic;
+        unawaited(_loadTradeCurrencyAndRate());
+      }
     }
     _safeNotify();
   }
 
   void _changePurchaseChargeCurrency(String? chargeCurrencyCode) {
     if (!showsPurchaseReceipt) {
-      final importedCurrency = _importedPurchaseCurrency;
-      if (importedCurrency == null ||
-          importedCurrency.code == chargeCurrencyCode) {
+      final source = _purchaseSourceCurrency;
+      if (source == null || source.code == chargeCurrencyCode) {
         return;
       }
 
-      purchaseCurrency = importedCurrency;
+      purchaseCurrency = source;
       purchaseAmountController.text = transactionValue.isFinite
           ? _plainNumber(transactionValue)
           : '';
@@ -1498,10 +1625,11 @@ class TransactionFormController extends ChangeNotifier {
   void setTransferAccount(Account? a) {
     final previous = transferAccount;
     transferAccount = a;
-    if (transactionType.isTransfer &&
-        previous != null &&
-        previous.currencyId != a?.currencyId) {
-      _transferCurrencyChanged(isSource: dualLegFlowReversed);
+    if (transactionType.isTransfer && previous?.currencyId != a?.currencyId) {
+      if (previous != null) {
+        _transferCurrencyChanged(isSource: dualLegFlowReversed);
+      }
+      _watchTransferRate();
     }
     _safeNotify();
   }
@@ -1547,10 +1675,12 @@ class TransactionFormController extends ChangeNotifier {
   /// In custom mode, confirming the suggested credit also pins it.
   void applyTransferDestinationAmount(
     double amount, {
-    required double defaultDestinationAmount,
+    required double? defaultDestinationAmount,
   }) {
     final a = amount.abs();
-    if (!customTransferAmounts &&
+    if (defaultDestinationAmount == null) _customTransferAmounts = true;
+    if (defaultDestinationAmount != null &&
+        !customTransferAmounts &&
         nearlyEqualMoney(a, defaultDestinationAmount)) {
       valueInDestinyController.clear();
     } else {
@@ -1617,11 +1747,11 @@ class TransactionFormController extends ChangeNotifier {
   /// instead of overriding the destination.
   void openTransferDestinationAmountSelector(
     BuildContext context, {
-    required double defaultDestinationAmount,
+    required double? defaultDestinationAmount,
     double? linkedRate,
   }) {
     final tr = Translations.of(context);
-    final initial = valueInDestinyToNumber ?? defaultDestinationAmount;
+    final initial = valueInDestinyToNumber ?? defaultDestinationAmount ?? 0;
     RouteUtils.showResponsiveModal<void>(
       (dualLegTopIsOutflow ? dualLegBottomCardKey : dualLegTopCardKey)
               .currentContext ??

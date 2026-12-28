@@ -769,6 +769,11 @@ void main() {
       expect(form.transactionValue, 0);
 
       form.applyAmountFromSelector(2150);
+      form.onTransactionTypeChanged(TransactionType.transfer);
+      form.applyTransferSourceAmount(90);
+      form.onTransactionTypeChanged(TransactionType.expense);
+      expect(form.transactionValue, 2150);
+      expect(form.purchaseAmount, 21.50);
       form.setFromAccount(otherRubleAccount);
       expect(form.transactionValue, 2150);
       expect(form.purchaseAmount, 21.50);
@@ -791,6 +796,9 @@ void main() {
 
       form.applyAmountFromSelector(2225);
       form.setPurchaseCurrency(null);
+      form.onTransactionTypeChanged(TransactionType.transfer);
+      form.applyTransferSourceAmount(90);
+      form.onTransactionTypeChanged(TransactionType.expense);
       form.setFromAccount(euroAccount);
       expect(form.showsPurchaseReceipt, isFalse);
       expect(form.transactionValue, 2225);
@@ -850,6 +858,10 @@ void main() {
           (await CategoryService.instance.getMainCategories().first).firstWhere(
             (category) => category.type.isExpense,
           );
+      form.onTransactionTypeChanged(TransactionType.transfer);
+      form.applyTransferSourceAmount(90);
+      form.onTransactionTypeChanged(TransactionType.expense);
+      expect(form.transactionValue, 20);
       form.setFromAccount(rubleAccount);
       return form;
     }))!;
@@ -896,7 +908,15 @@ void main() {
       await form.estimatePurchaseCharge(context);
       expect(form.transactionValue, 2000);
       expect(form.isPurchaseChargeEstimated, isTrue);
+      form.onTransactionTypeChanged(TransactionType.transfer);
+      expect(form.transactionValue, 0);
+      form.onTransactionTypeChanged(TransactionType.expense);
+      expect(form.isPurchaseChargeEstimated, isTrue);
+      form.confirmEstimatedCharge();
+      final lateEstimate = form.estimatePurchaseCharge(context);
       form.amountTextController.text = '2035';
+      await lateEstimate;
+      expect(form.transactionValue, 2035);
       await form.submitForm(context);
     });
     await tester.pumpAndSettle();
@@ -910,6 +930,12 @@ void main() {
     expect(saved?.purchaseReceipt?.amount, 20);
     expect(saved?.purchaseReceipt?.currency.code, 'EUR');
     expect(saved?.purchaseReceipt?.estimatedCharge, isFalse);
+    final reopened = TransactionFormController(transactionToEdit: saved)
+      ..initialize();
+    addTearDown(reopened.dispose);
+    expect(reopened.purchaseCurrency?.code, 'EUR');
+    expect(reopened.purchaseAmount, 20);
+    expect(reopened.transactionValue, 2035);
   });
 
   test(

@@ -16,13 +16,13 @@ import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/asset/holding.dart';
 import 'package:monekin/core/models/currency/currency.dart';
+import 'package:monekin/core/presentation/helpers/snackbar.dart';
 import 'package:monekin/core/presentation/responsive/breakpoints.dart';
 import 'package:monekin/core/presentation/styles/button_styles.dart';
 import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/form_fields/date_field.dart';
 import 'package:monekin/core/presentation/widgets/form_fields/date_form_field.dart';
 import 'package:monekin/core/presentation/widgets/form_fields/list_tile_field.dart';
-import 'package:monekin/core/presentation/widgets/inline_info_card.dart';
 import 'package:monekin/core/presentation/widgets/no_results.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/currency_displayer.dart';
 import 'package:monekin/core/presentation/widgets/persistent_footer_button.dart';
@@ -37,6 +37,12 @@ String _plainNumber(double value) {
   return value == value.roundToDouble()
       ? value.toInt().toString()
       : value.toString();
+}
+
+double? _parseNumber(String text, {bool signed = false}) {
+  final value = double.tryParse(text.trim().replaceAll(',', '.'));
+  if (value == null || !value.isFinite || (!signed && value < 0)) return null;
+  return value;
 }
 
 // ---------------------------------------------------------------------------
@@ -345,9 +351,8 @@ class _SnapshotTile extends StatelessWidget {
 // Snapshot editor (create/edit a full portfolio snapshot)
 // ---------------------------------------------------------------------------
 
-/// Opens the portfolio snapshot editor. Pass [snapshotToEdit] to edit an
-/// existing snapshot (its date can change), or [prefillPositions] to seed a new
-/// snapshot from the current portfolio.
+/// A manual snapshot can be corrected in place. A priced snapshot supplies the
+/// starting values for a new manual entry.
 Future<void> showPortfolioSnapshotEditor(
   BuildContext context, {
   required Account account,
@@ -392,9 +397,16 @@ class _EditorRow {
     required this.avgCost,
   });
 
-  double get cost =>
-      (double.tryParse(quantity.text) ?? 0) *
-      (double.tryParse(avgCost.text) ?? 0);
+  double? get units => _parseNumber(quantity.text);
+  double? get price => _parseNumber(avgCost.text);
+
+  double? get cost {
+    final quantity = units;
+    final average = price;
+    if (quantity == null || average == null) return null;
+    final total = quantity * average;
+    return total.isFinite ? total : null;
+  }
 
   void dispose() {
     quantity.dispose();
@@ -418,9 +430,11 @@ class _SnapshotEditorSheet extends StatefulWidget {
 }
 
 class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
+  final _formKey = GlobalKey<FormState>();
   final List<_EditorRow> _rows = [];
   final TextEditingController _cash = TextEditingController();
   late DateTime _date;
+  bool _saving = false;
 
   /// The rows are written in the currency of each security: these convert them
   /// to the one of the account on the date of the snapshot.
@@ -431,7 +445,8 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
   /// totals would use old ones, so they are not shown.
   bool _loadingRates = false;
 
-  bool get _isEditing => widget.snapshotToEdit != null;
+  bool get _isEditing =>
+      widget.snapshotToEdit != null && !widget.snapshotToEdit!.hasPrices;
 
   @override
   void initState() {
@@ -450,7 +465,7 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
       );
     }
 
-    if (_isEditing) {
+    if (widget.snapshotToEdit != null) {
       _cash.text = _plainNumber(widget.snapshotToEdit!.cash);
     } else {
       unawaited(_prefillCashFromLedger(_date));
@@ -526,11 +541,12 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
   /// [date], so confirming the snapshot unchanged never moves the balance and
   /// the user only has to type when the broker says something different.
   Future<void> _prefillCashFromLedger(DateTime date) async {
+    final before = _cash.text;
     final cash = await AccountService.instance
         .getAccountCash(account: widget.account, date: date)
         .first;
 
-    if (!mounted) return;
+    if (!mounted || _date != date || _cash.text != before) return;
     setState(() {
       _cash.text = _plainNumber(
         cash.roundWithDecimals(widget.account.currency.decimalPlaces),
@@ -538,10 +554,17 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
     });
   }
 
-  double get _cashValue => double.tryParse(_cash.text) ?? 0;
+  double? get _cashValue => _parseNumber(_cash.text, signed: true);
 
-  double get _totalCost =>
-      _rows.fold(0, (sum, r) => sum + r.cost * _rateOf(r));
+  double? get _totalCost {
+    var total = 0.0;
+    for (final row in _rows) {
+      final cost = row.cost;
+      if (cost == null) return null;
+      total += cost * _rateOf(row);
+    }
+    return total.isFinite ? total : null;
+  }
 
   Future<void> _addPosition() async {
     final security = await showSecurityPicker(context);
@@ -572,9 +595,6 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
       row.dispose();
     });
   }
-
-  static bool _isSameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
 
   /// When creating a new snapshot, picking a date should load whatever was
   /// in effect on that date (the most recent snapshot on or before it, plus the
@@ -638,23 +658,32 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
   }
 
   Future<void> _submit() async {
-    await HoldingService.instance.saveAccountSnapshot(
-      accountId: widget.account.id,
-      date: _date,
-      cash: _cashValue,
-      replaceSnapshotId: widget.snapshotToEdit?.id,
-      positions: _rows
-          .map(
-            (r) => (
-              securityId: r.security.id,
-              quantity: double.tryParse(r.quantity.text) ?? 0,
-              avgCostPrice: double.tryParse(r.avgCost.text) ?? 0,
-            ),
-          )
-          .toList(),
-    );
+    if (_saving || !_formKey.currentState!.validate()) return;
 
-    if (mounted) RouteUtils.popRoute();
+    setState(() => _saving = true);
+    try {
+      await HoldingService.instance.saveAccountSnapshot(
+        accountId: widget.account.id,
+        date: _date,
+        cash: _cashValue!,
+        replaceSnapshotId: widget.snapshotToEdit?.id,
+        positions: [
+          for (final row in _rows)
+            (
+              securityId: row.security.id,
+              quantity: row.units!,
+              avgCostPrice: row.price!,
+            ),
+        ],
+      );
+      if (mounted) RouteUtils.popRoute();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      MonekinSnackbar.error(
+        SnackbarParams(Translations.of(context).ferux_portfolio.save_error),
+      );
+    }
   }
 
   @override
@@ -679,7 +708,7 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
         PersistentFooterButton(
           child: FilledButton.icon(
             style: getMediumButtonStyle(context),
-            onPressed: _submit,
+            onPressed: _saving ? null : _submit,
             icon: const Icon(Icons.save_rounded),
             label: Text(t.assets.holdings.snapshots.save),
           ),
@@ -702,9 +731,12 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
                     minHeight: constraints.maxHeight - 20,
                   ),
                   child: IntrinsicHeight(
-                    child: _buildBody(
-                      _columnLayout(constraints.maxWidth),
-                      snapshots,
+                    child: Form(
+                      key: _formKey,
+                      child: _buildBody(
+                        _columnLayout(constraints.maxWidth),
+                        snapshots,
+                      ),
                     ),
                   ),
                 ),
@@ -723,8 +755,8 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
     final t = Translations.of(context);
     final theme = Theme.of(context);
 
-    final willOverwrite =
-        !_isEditing && snapshots.any((s) => _isSameDay(s.date, _date));
+    final cash = _cashValue;
+    final cost = _totalCost;
 
     return Column(
       mainAxisSize: MainAxisSize.max,
@@ -741,16 +773,11 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
           lastDate: DateTime.now(),
           onDateSelected: (value) => _onDateSelected(value, snapshots),
         ),
-        if (willOverwrite) ...[
-          const SizedBox(height: 8),
-          InlineInfoCard(
-            text: t.assets.holdings.snapshots.overwrite_warning,
-            mode: InlineInfoCardMode.info,
-          ),
-        ],
         const SizedBox(height: 16),
         TextFormField(
           controller: _cash,
+          validator: (_) =>
+              _cashValue == null ? t.ferux_portfolio.invalid_number : null,
           textAlign: TextAlign.end,
           keyboardType: const TextInputType.numberWithOptions(
             decimal: true,
@@ -792,20 +819,17 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
           ),
           child: Column(
             children: [
-              _buildSummaryRow(
-                t.assets.holdings.snapshots.cash_label,
-                _cashValue,
-              ),
+              _buildSummaryRow(t.assets.holdings.snapshots.cash_label, cash),
               const SizedBox(height: 4),
               _buildSummaryRow(
                 t.assets.holdings.snapshots.total_cost,
-                _totalCost,
+                cost,
                 converted: true,
               ),
               const Divider(height: 16),
               _buildSummaryRow(
                 t.assets.holdings.snapshots.snapshot_total,
-                _cashValue + _totalCost,
+                cash == null || cost == null ? null : cash + cost,
                 emphasized: true,
                 converted: true,
               ),
@@ -818,7 +842,7 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
 
   Widget _buildSummaryRow(
     String label,
-    double amount, {
+    double? amount, {
     bool emphasized = false,
     bool converted = false,
   }) {
@@ -842,10 +866,12 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
                   .copyWith(color: theme.colorScheme.primary),
           child: Skeletonizer(
             enabled: converted && _loadingRates,
-            child: CurrencyDisplayer(
-              amountToConvert: amount,
-              currency: widget.account.currency,
-            ),
+            child: amount == null
+                ? const Text('—')
+                : CurrencyDisplayer(
+                    amountToConvert: amount,
+                    currency: widget.account.currency,
+                  ),
           ),
         ),
       ],
@@ -910,8 +936,8 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
     final ticker = row.security.ticker?.trim();
     final hasTicker = ticker != null && ticker.isNotEmpty;
 
-    final parsedQty = double.tryParse(row.quantity.text);
-    final isZeroQty = parsedQty != null && parsedQty == 0;
+    final isZeroQty = row.units == 0;
+    final cost = row.cost;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -977,12 +1003,14 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
                 alignment: Alignment.centerRight,
                 child: DefaultTextStyle.merge(
                   style: theme.textTheme.bodyMedium!,
-                  child: CurrencyDisplayer(
-                    amountToConvert: row.cost,
-                    currency:
-                        _currencies[row.security.currencyId] ??
-                        widget.account.currency,
-                  ),
+                  child: cost == null
+                      ? const Text('—')
+                      : CurrencyDisplayer(
+                          amountToConvert: cost,
+                          currency:
+                              _currencies[row.security.currencyId] ??
+                              widget.account.currency,
+                        ),
                 ),
               ),
             ),
@@ -1007,11 +1035,16 @@ class _SnapshotEditorSheetState extends State<_SnapshotEditorSheet> {
   }
 
   Widget _buildCellField(TextEditingController controller) {
+    final t = Translations.of(context);
     return TextFormField(
       controller: controller,
+      validator: (value) => _parseNumber(value ?? '') == null
+          ? t.ferux_portfolio.invalid_number
+          : null,
       textAlign: TextAlign.center,
       decoration: const InputDecoration(
         isDense: true,
+        errorMaxLines: 3,
         contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
       ),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),

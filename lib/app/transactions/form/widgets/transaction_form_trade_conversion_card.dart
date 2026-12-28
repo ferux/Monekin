@@ -93,10 +93,9 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
 
   /// Fees and exchange spread, as an amount and as a share of what the trade
   /// is worth.
-  Widget _extraCost(BuildContext context, double extra) {
+  Widget _extraCost(BuildContext context, double extra, double worth) {
     final theme = Theme.of(context);
     final t = Translations.of(context);
-    final worth = c.securityTradeConvertedValue;
     final decimals = accountCurrency.decimalPlaces;
 
     // Anything under half of the smallest unit is rounding, not a cost
@@ -114,20 +113,22 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
       tooltip: t.assets.holdings.fees_and_exchange_info,
       value: DefaultTextStyle.merge(
         style: TextStyle(color: color, fontWeight: FontWeight.w600),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            CurrencyDisplayer(
-              amountToConvert: isZero ? 0 : extra,
-              currency: accountCurrency,
-              followPrivateMode: false,
-            ),
-            if (!isZero && worth > 0)
-              Text(
-                '(${UINumberFormatter.percentage(amountToConvert: extra / worth).getFormattedAmount()})',
+        child: BlurBasedOnPrivateMode(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 6,
+            children: [
+              CurrencyDisplayer(
+                amountToConvert: isZero ? 0 : extra,
+                currency: accountCurrency,
+                followPrivateMode: false,
               ),
-          ],
+              if (!isZero && worth > 0)
+                Text(
+                  '(${UINumberFormatter.percentage(amountToConvert: extra / worth).getFormattedAmount()})',
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -143,8 +144,11 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
     final converts = c.isTradeCurrencyMismatch;
 
     final stored = c.securityToAccountRate;
+    final converted = c.securityTradeConvertedValue;
+    final extra = c.securityTradeExtraCost;
     final got = custom ? c.securityTradeEffectiveRate : null;
-    final isEffective = got != null && (got - stored).abs() >= 0.00005;
+    final isEffective =
+        got != null && (stored == null || (got - stored).abs() >= 0.00005);
     final rateColor = isEffective
         ? theme.colorScheme.primary
         : theme.colorScheme.onSurfaceVariant;
@@ -186,7 +190,7 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (converts)
+              if (converts && shownRate != null)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -201,14 +205,16 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
                             color: rateColor,
                           ),
                           Flexible(
-                            child: Text(
-                              '${security.code} → ${account.code} × ${_rate(shownRate)}'
-                              '${isEffective ? ' · ${t.assets.holdings.rate_effective}' : ''}',
-                              style: theme.textTheme.bodySmall!.copyWith(
-                                color: rateColor,
-                                fontWeight: isEffective
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
+                            child: BlurBasedOnPrivateMode(
+                              child: Text(
+                                '${security.code} → ${account.code} × ${_rate(shownRate)}'
+                                '${isEffective ? ' · ${t.assets.holdings.rate_effective}' : ''}',
+                                style: theme.textTheme.bodySmall!.copyWith(
+                                  color: rateColor,
+                                  fontWeight: isEffective
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
                               ),
                             ),
                           ),
@@ -228,22 +234,25 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
           ),
           if (converts) ...[
             const Divider(height: 1),
-            ExpandingSegmentedTabs<bool>(
-              items: [
-                SegmentedTabItem(
-                  value: false,
-                  icon: Icons.link_rounded,
-                  label: t.assets.holdings.total_mode_auto,
-                ),
-                SegmentedTabItem(
-                  value: true,
-                  icon: Icons.link_off_rounded,
-                  label: t.assets.holdings.total_mode_custom,
-                ),
-              ],
-              selected: custom,
-              onSelected: c.setTradeTotalCustom,
-            ),
+            if (stored == null)
+              Text(t.ferux_fx.enter_trade_total)
+            else
+              ExpandingSegmentedTabs<bool>(
+                items: [
+                  SegmentedTabItem(
+                    value: false,
+                    icon: Icons.link_rounded,
+                    label: t.assets.holdings.total_mode_auto,
+                  ),
+                  SegmentedTabItem(
+                    value: true,
+                    icon: Icons.link_off_rounded,
+                    label: t.assets.holdings.total_mode_custom,
+                  ),
+                ],
+                selected: custom,
+                onSelected: c.setTradeTotalCustom,
+              ),
             // The field only exists while it is visible: a hidden field must not
             // block the save with its own validation.
             AnimatedExpanded(
@@ -259,7 +268,7 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
                       final parsed = double.tryParse(
                         (v ?? '').trim().replaceAll(',', '.'),
                       );
-                      return parsed == null || parsed <= 0
+                      return parsed == null || !parsed.isFinite || parsed <= 0
                           ? t.general.validations.required
                           : null;
                     },
@@ -275,21 +284,23 @@ class TransactionFormTradeConversionCard extends StatelessWidget {
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  _detailRow(
-                    context,
-                    icon: Icons.calculate_outlined,
-                    label: t.assets.holdings.calculated,
-                    value: DefaultTextStyle.merge(
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                      child: CurrencyDisplayer(
-                        amountToConvert: c.securityTradeConvertedValue,
-                        currency: account,
+                  if (converted != null) ...[
+                    const SizedBox(height: 2),
+                    _detailRow(
+                      context,
+                      icon: Icons.calculate_outlined,
+                      label: t.assets.holdings.calculated,
+                      value: DefaultTextStyle.merge(
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        child: CurrencyDisplayer(
+                          amountToConvert: converted,
+                          currency: account,
+                        ),
                       ),
                     ),
-                  ),
-                  if (c.securityTradeCashAmount > 0)
-                    _extraCost(context, c.securityTradeExtraCost),
+                    if (c.securityTradeCashAmount > 0 && extra != null)
+                      _extraCost(context, extra, converted),
+                  ],
                 ],
               ),
             ),

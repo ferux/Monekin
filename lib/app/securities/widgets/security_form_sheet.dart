@@ -142,10 +142,12 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
   Timer? _searchDebounce;
   StockExchange _exchange = StockExchange.all;
   bool _searchByTicker = false;
-  int _revision = 0;
+  int _searchRevision = 0;
+  int _quoteRevision = 0;
   bool _noResults = false;
   bool _manualPriceNeeded = false;
   bool _currencySelectedManually = false;
+  String? _selectedSymbol;
   String? _filledPrice;
   List<MarketSearchResult> _onlineResults = const [];
   bool _onlineSearching = false;
@@ -269,17 +271,19 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
 
   void _search(String value, {required bool byTicker}) {
     _searchDebounce?.cancel();
-    final revision = ++_revision;
+    final revision = ++_searchRevision;
     final query = value.trim();
     final ready = query.length >= (byTicker ? 1 : 2);
     setState(() {
       _searchByTicker = byTicker;
       _onlineResults = const [];
       _onlineSearching = ready;
-      _onlineLoadingQuote = false;
-      _manualPriceNeeded = false;
       _noResults = false;
+      // Editing the display name keeps the selected instrument and its quote.
       if (byTicker) {
+        _quoteRevision++;
+        _onlineLoadingQuote = false;
+        _manualPriceNeeded = false;
         _pendingOnlineClassification = const [];
         if (_filledPrice != null) _priceController.clear();
       }
@@ -296,11 +300,11 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
       query,
       exchange: _exchange,
     )) {
-      if (!mounted || revision != _revision) return;
+      if (!mounted || revision != _searchRevision) return;
       setState(() => _onlineResults = results);
     }
 
-    if (!mounted || revision != _revision) return;
+    if (!mounted || revision != _searchRevision) return;
     setState(() {
       _onlineSearching = false;
       _noResults = _onlineResults.isEmpty;
@@ -309,13 +313,19 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
 
   Future<void> _selectOnlineResult(MarketSearchResult result) async {
     _searchDebounce?.cancel();
-    final revision = ++_revision;
+    _searchRevision++;
+    final revision = ++_quoteRevision;
     FocusScope.of(context).unfocus();
 
     setState(() {
+      // Typing a new search can change the ticker before the user picks a result.
+      final replacingStock =
+          _selectedSymbol != null && _selectedSymbol != result.symbol;
+      if (replacingStock) _currencySelectedManually = false;
+      if (replacingStock || _filledPrice != null) _priceController.clear();
+      _selectedSymbol = result.symbol;
       _nameController.text = result.name;
       _tickerController.text = result.symbol;
-      if (_filledPrice != null) _priceController.clear();
       _manualPriceNeeded = false;
       _noResults = false;
       _type = MarketDataService.securityTypeFor(result.quoteType);
@@ -328,12 +338,12 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
     });
 
     final quote = await widget.marketData.getQuote(result.symbol);
-    if (!mounted || revision != _revision) return;
+    if (!mounted || revision != _quoteRevision) return;
     final code = quote?.currencyCode ?? result.currencyCode;
     final currency = code == null
         ? null
         : await CurrencyService.instance.getCurrencyByCode(code).first;
-    if (!mounted || revision != _revision) return;
+    if (!mounted || revision != _quoteRevision) return;
 
     setState(() {
       _onlineLoadingQuote = false;

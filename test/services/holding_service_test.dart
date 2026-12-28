@@ -4,7 +4,6 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
@@ -1854,6 +1853,132 @@ void main() {
       symbol: symbol,
       currencyCode: 'USD',
       price: symbol == 'AAA' ? 112 : 42,
+    );
+
+    for (final withId in [true, false]) {
+      test(
+        'same-instant save preserves priced snapshots (replace ID: $withId)',
+        () async {
+          await service.refreshPortfolio(
+            accountId,
+            fetchQuote: price,
+            clock: () => refresh,
+          );
+          final original =
+              (await service.getAccountSnapshots(accountId).first).first;
+          const positions = [
+            (securityId: 'BBB.ME', quantity: 5.0, avgCostPrice: 40.0),
+            (securityId: 'AAA', quantity: 2.0, avgCostPrice: 100.0),
+          ];
+
+          await saveSnapshot(
+            accountId: accountId,
+            date: refresh.toUtc(),
+            replaceSnapshotId: withId ? original.id : null,
+            cash: 120,
+            positions: positions,
+          );
+          expect(
+            (await service.getAccountSnapshots(accountId).first).length,
+            2,
+          );
+
+          await saveSnapshot(
+            accountId: accountId,
+            date: refresh,
+            replaceSnapshotId: withId ? original.id : null,
+            cash: 140,
+            positions: positions,
+          );
+          final snapshots = await service.getAccountSnapshots(accountId).first;
+          expect(snapshots.map((s) => s.savedValue), [null, 554, null]);
+          expect(snapshots.first.cash, 140);
+          expect(snapshots.first.date.isAfter(refresh), isTrue);
+          expect(snapshots[1].snapshot, original.snapshot);
+          expect(
+            snapshots[1].positions.map((p) => p.valuation),
+            unorderedEquals(original.positions.map((p) => p.valuation)),
+          );
+        },
+      );
+    }
+
+    test('moving a manual snapshot preserves the valued snapshot and other manual entries', () async {
+      await service.refreshPortfolio(
+        accountId,
+        fetchQuote: price,
+        clock: () => refresh,
+      );
+      final before = await service.getAccountSnapshots(accountId).first;
+      final manual = before.last;
+      await saveSnapshot(
+        accountId: accountId,
+        date: refresh,
+        cash: 130,
+        positions: [],
+      );
+      await saveSnapshot(
+        accountId: accountId,
+        date: refresh,
+        replaceSnapshotId: manual.id,
+        cash: 150,
+        positions: [],
+      );
+      final history = await service.getAccountSnapshots(accountId).first;
+      expect(history.map((s) => s.cash), [150, 130, 120]);
+      expect(history.first.id, manual.id);
+      expect(history.last.snapshot, before.first.snapshot);
+      expect(history.last.savedValue, 554);
+    });
+
+    test(
+      'a failed holdings update rolls back the manual edit and both positions',
+      () async {
+        await service.refreshPortfolio(
+          accountId,
+          fetchQuote: price,
+          clock: () => refresh,
+        );
+        final date = refresh.add(const Duration(hours: 1));
+        await saveSnapshot(
+          accountId: accountId,
+          date: date,
+          cash: 120,
+          positions: [
+            (securityId: 'AAA', quantity: 2, avgCostPrice: 100),
+            (securityId: 'BBB.ME', quantity: 5, avgCostPrice: 40),
+          ],
+        );
+        final history = await service.getAccountSnapshots(accountId).first;
+        final holdings = await db.select(db.holdings).get();
+        await db.customStatement('''
+        CREATE TRIGGER reject_holding BEFORE UPDATE ON holdings
+        WHEN NEW.securityID = 'AAA'
+        BEGIN SELECT RAISE(ABORT, 'rejected'); END
+      ''');
+
+        await expectLater(
+          saveSnapshot(
+            accountId: accountId,
+            date: date,
+            replaceSnapshotId: history.first.id,
+            cash: 140,
+            positions: [
+              (securityId: 'BBB.ME', quantity: 4, avgCostPrice: 44),
+              (securityId: 'AAA', quantity: 3, avgCostPrice: 90),
+            ],
+          ),
+          throwsA(isA<Exception>()),
+        );
+        final after = await service.getAccountSnapshots(accountId).first;
+        expect(after.map((s) => s.snapshot), history.map((s) => s.snapshot));
+        expect(after.map((s) => s.savedValue), [null, 554, null]);
+        expect(
+          after.first.positions.map((p) => p.row),
+          unorderedEquals(history.first.positions.map((p) => p.row)),
+        );
+        expect(await db.select(db.holdings).get(), unorderedEquals(holdings));
+      },
     );
 
     test('a security used only in history cannot be deleted until its snapshot is removed', () async {

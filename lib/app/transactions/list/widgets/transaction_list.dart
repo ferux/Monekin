@@ -88,11 +88,8 @@ class TransactionListComponentState extends State<TransactionListComponent> {
       widget.limit > 0 && _loadedCount >= widget.limit * currentPage;
 
   // A collapsed group can consume several full pages of transactions.
-  void _pageLoaded(List<TransactionRow> rows) {
-    _loadedCount = rows.fold<int>(
-      0,
-      (count, row) => count + 1 + (row.group?.nestedIds.length ?? 0),
-    );
+  void _pageLoaded(int paymentCount) {
+    _loadedCount = paymentCount;
     if (_collapsed.isNotEmpty) _fillViewport();
   }
 
@@ -159,7 +156,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
               limit: widget.limit * currentPage,
               orderBy: widget.orderBy,
             )
-            .asyncMap(TransactionService.instance.rowsWithLinks),
+            .asyncMap(TransactionService.instance.readLedgerPage),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return Center(
@@ -170,11 +167,12 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             return widget.onLoading;
           }
 
-          if (snapshot.data!.isEmpty) {
+          final page = snapshot.data!;
+          if (page.rows.isEmpty) {
             return widget.onEmptyList;
           }
 
-          return buildFlatList(snapshot.data!);
+          return buildFlatList(page);
         },
       );
     }
@@ -195,13 +193,12 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             (upcoming, settled) => (upcoming: upcoming, settled: settled),
           ).asyncMap(
             (page) async => (
-              upcoming: await TransactionService.instance.rowsWithLinks(
+              upcoming: await TransactionService.instance.readLedgerPage(
                 page.upcoming,
               ),
-              settled: await TransactionService.instance.rowsWithLinks(
+              settled: await TransactionService.instance.readLedgerPage(
                 page.settled,
               ),
-              count: page.upcoming.length,
             ),
           ),
       builder: (context, snapshot) {
@@ -214,23 +211,21 @@ class TransactionListComponentState extends State<TransactionListComponent> {
           return widget.onLoading;
         }
 
-        final (:upcoming, :settled, :count) = snapshot.data!;
+        final (:upcoming, :settled) = snapshot.data!;
 
-        if (upcoming.isEmpty && settled.isEmpty) {
+        if (upcoming.rows.isEmpty && settled.rows.isEmpty) {
           return widget.onEmptyList;
         }
 
-        return buildSplittedList(
-          upcoming: upcoming,
-          settled: settled,
-          upcomingCount: count,
-        );
+        return buildSplittedList(upcomingPage: upcoming, settledPage: settled);
       },
     );
   }
 
-  Widget buildFlatList(List<TransactionRow> transactions) {
-    _pageLoaded(transactions);
+  Widget buildFlatList(LedgerPage page) {
+    final transactions = page.rows;
+    _pageLoaded(page.paymentCount);
+
     return ListView.separated(
       physics: widget.isScrollable
           ? null
@@ -275,19 +270,20 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     );
   }
 
-  /// Renders the [settled] transactions below the viewport anchor and the
-  /// [upcoming] ones above it, so that the user can scroll up to reach the
+  /// Renders the [settledPage] transactions below the viewport anchor and the
+  /// [upcomingPage] ones above it, so that the user can scroll up to reach the
   /// payments that are still to be made.
   ///
-  /// [upcoming] must be sorted oldest-first: within a sliver placed before the
+  /// [upcomingPage] must be sorted oldest-first: within a sliver placed before the
   /// anchor, the child at index 0 is the one laid out closest to it.
   Widget buildSplittedList({
-    required List<TransactionRow> upcoming,
-    required List<TransactionRow> settled,
-    required int upcomingCount,
+    required LedgerPage upcomingPage,
+    required LedgerPage settledPage,
   }) {
     const centerKey = ValueKey('center-list');
-    _pageLoaded(settled);
+    final upcoming = upcomingPage.rows;
+    final settled = settledPage.rows;
+    _pageLoaded(settledPage.paymentCount);
 
     final list = CustomScrollView(
       controller: listScrollController,
@@ -342,7 +338,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
               if (upcoming.isNotEmpty) {
                 if (index == 0) {
                   return _UpcomingTransactionsBanner(
-                    count: upcomingCount,
+                    count: upcomingPage.paymentCount,
                     bottomPadding: widget.listPadding?.bottom ?? 0,
                   );
                 }

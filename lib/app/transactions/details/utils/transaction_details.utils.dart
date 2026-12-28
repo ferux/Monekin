@@ -1,7 +1,5 @@
-import 'package:drift/drift.dart' as drift;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
-import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
 import 'package:monekin/core/database/services/transaction/transaction_service.dart';
@@ -12,8 +10,10 @@ import 'package:monekin/core/presentation/widgets/confirm_dialog.dart';
 import 'package:monekin/core/presentation/widgets/number_ui_formatters/ui_number_formatter.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/core/utils/list_tile_action_item.dart';
-import 'package:monekin/core/utils/uuid.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
+
+export 'package:monekin/core/database/services/transaction/transaction_service.dart'
+    show buildAcceptedTransaction;
 
 List<ListTileActionItem> getPayActions(
   BuildContext context,
@@ -44,50 +44,6 @@ List<ListTileActionItem> getPayActions(
   ];
 }
 
-/// Builds the transaction to post when paying [transaction] on [datetime].
-///
-/// For recurrent security trades the cash amount stays fixed and the quantity
-/// is resized with [securityPrice] (in the security currency), converted to the
-/// account currency with [securityToAccountRate].
-TransactionInDB buildAcceptedTransaction(
-  MoneyTransaction transaction, {
-  required DateTime datetime,
-  double? securityPrice,
-  double securityToAccountRate = 1,
-}) {
-  const nullValue = drift.Value(null);
-
-  final resizeTrade =
-      transaction.recurrentInfo.isRecurrent &&
-      transaction.securityID != null &&
-      securityPrice != null &&
-      securityPrice > 0;
-
-  return transaction.copyWith(
-    date: datetime,
-    quantity: resizeTrade
-        ? drift.Value(
-            (transaction.quantity ?? 0).sign *
-                transaction.value.abs() /
-                (securityPrice * securityToAccountRate),
-          )
-        : const drift.Value.absent(),
-    pricePerUnit: resizeTrade
-        ? drift.Value(securityPrice)
-        : const drift.Value.absent(),
-    status: drift.Value(
-      transaction.recurrentInfo.isRecurrent ? transaction.status : null,
-    ),
-    id: transaction.recurrentInfo.isRecurrent ? generateUUID() : transaction.id,
-
-    // The new transaction will be no-recurrent always
-    intervalEach: nullValue,
-    intervalPeriod: nullValue,
-    endDate: nullValue,
-    remainingTransactions: nullValue,
-  );
-}
-
 Future<void> _payTransaction(
   BuildContext context,
   MoneyTransaction transaction, {
@@ -107,13 +63,21 @@ Future<void> _payTransaction(
       security.id,
       datetime,
     );
-    securityToAccountRate = await ExchangeRateService.instance
-        .calculateExchangeRate(
-          fromCurrency: security.currencyId,
-          toCurrency: transaction.account.currencyId,
-          date: datetime,
-        )
-        .first;
+    if (securityPrice > 0) {
+      final rate = await ExchangeRateService.instance.findExchangeRate(
+        fromCurrency: security.currencyId,
+        toCurrency: transaction.account.currencyId,
+        date: datetime,
+      );
+      if (!context.mounted) return;
+      if (rate == null) {
+        MonekinSnackbar.warning(
+          SnackbarParams(t.ferux_fx.recurring_trade_rate_missing),
+        );
+        return;
+      }
+      securityToAccountRate = rate;
+    }
   }
 
   final transactionToPost = buildAcceptedTransaction(
@@ -157,54 +121,32 @@ Future<void> _payTransaction(
     return;
   }
 
-  final transactionService = TransactionService.instance;
-
   try {
-    if (transaction.recurrentInfo.isRecurrent) {
-      await transactionService.saveTransactionWithDetails(
-        transactionToPost,
-        isEdit: false,
-        tagIds: transaction.tags.map((tag) => tag.id).toList(),
-        purchaseReceipt: transaction.purchaseReceipt,
-      );
-    } else {
-      final updated = await transactionService.updateTransaction(
-        transactionToPost,
-      );
-      if (updated <= 0) return;
-    }
+    await TransactionService.instance.acceptPayment(
+      transaction,
+      datetime: datetime,
+      securityPrice: securityPrice,
+      securityToAccountRate: securityToAccountRate,
+    );
   } catch (error) {
     MonekinSnackbar.error(transactionWriteError(t, error));
     return;
   }
 
-  // Recurring occurrences preserve the rule status; one-offs become stateless.
-
-  if (transaction.recurrentInfo.isRecurrent) {
-    if (transaction.isOnLastPayment) {
-      // NO MORE PAYMENTS NEEDED
-
-      await transactionService.deleteTransaction(transaction.id);
-
-      MonekinSnackbar.success(
-        SnackbarParams(
-          '${t.transaction.new_success}. ${t.transaction.next_payments.recurrent_rule_finished}',
-        ),
-      );
-
-      RouteUtils.popRoute();
-
-      return;
-    }
-
-    // Change the next payment date and the remaining iterations (if required)
-    final nextPaymentResult = await transactionService
-        .setTransactionNextPayment(transaction);
-
-    if (nextPaymentResult > 0) {
-      MonekinSnackbar.success(SnackbarParams(t.transaction.new_success));
-    }
-  } else {
+  if (transaction.recurrentInfo.isNoRecurrent) {
     MonekinSnackbar.success(SnackbarParams(t.transaction.edit_success));
+    return;
   }
+
+  if (transaction.isOnLastPayment) {
+    MonekinSnackbar.success(
+      SnackbarParams(
+        '${t.transaction.new_success}. ${t.transaction.next_payments.recurrent_rule_finished}',
+      ),
+    );
+    RouteUtils.popRoute();
+    return;
+  }
+
+  MonekinSnackbar.success(SnackbarParams(t.transaction.new_success));
 }

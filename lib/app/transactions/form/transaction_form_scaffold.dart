@@ -102,7 +102,9 @@ class TransactionFormScaffold extends StatelessWidget {
       ),
     ];
 
-    final saveLabel = c.isSecurityTradeInvestment
+    final saveLabel = c.isOpeningPosition
+        ? t.transaction.edit
+        : c.isSecurityTradeInvestment
         ? (c.securityTradeIsBuy
               ? t.assets.holdings.buy
               : t.assets.holdings.sell)

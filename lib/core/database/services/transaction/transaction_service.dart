@@ -14,6 +14,7 @@ import 'package:monekin/core/models/transaction/purchase_receipt.dart';
 import 'package:monekin/core/models/transaction/transaction.dart';
 import 'package:monekin/core/models/transaction/transaction_status.enum.dart';
 import 'package:monekin/core/presentation/widgets/transaction_filter/transaction_filter_set.dart';
+import 'package:monekin/core/utils/uuid.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../../../models/transaction/transaction_type.enum.dart';
@@ -45,12 +46,62 @@ class MissingTransactionException implements Exception {
   const MissingTransactionException();
 }
 
+class StalePaymentException implements Exception {
+  const StalePaymentException();
+}
+
+class RecurringTradeRateException implements Exception {
+  const RecurringTradeRateException();
+}
+
 class InvalidTransactionCategoryException implements Exception {
   const InvalidTransactionCategoryException();
 }
 
 typedef _TradePosition = ({String accountId, String securityId});
 typedef _PositionShortfalls = Map<_TradePosition, Map<String, double>>;
+
+/// Builds the transaction to post when paying [transaction] on [datetime].
+///
+/// For recurrent security trades the cash amount stays fixed and the quantity
+/// is resized with [securityPrice] (in the security currency), converted to the
+/// account currency with [securityToAccountRate].
+TransactionInDB buildAcceptedTransaction(
+  MoneyTransaction transaction, {
+  required DateTime datetime,
+  double? securityPrice,
+  double securityToAccountRate = 1,
+}) {
+  const nullValue = Value(null);
+
+  final resizeTrade =
+      transaction.recurrentInfo.isRecurrent &&
+      transaction.securityID != null &&
+      securityPrice != null &&
+      securityPrice > 0;
+
+  return transaction.copyWith(
+    date: datetime,
+    quantity: resizeTrade
+        ? Value(
+            (transaction.quantity ?? 0).sign *
+                transaction.value.abs() /
+                (securityPrice * securityToAccountRate),
+          )
+        : const Value.absent(),
+    pricePerUnit: resizeTrade ? Value(securityPrice) : const Value.absent(),
+    status: Value(
+      transaction.recurrentInfo.isRecurrent ? transaction.status : null,
+    ),
+    id: transaction.recurrentInfo.isRecurrent ? generateUUID() : transaction.id,
+
+    // The payment itself is a one-off.
+    intervalEach: nullValue,
+    intervalPeriod: nullValue,
+    endDate: nullValue,
+    remainingTransactions: nullValue,
+  );
+}
 
 class TransactionService {
   final AppDB db;
@@ -188,16 +239,27 @@ class TransactionService {
 
     // A correction to an existing trade keeps its account, instrument and
     // direction. Accepting a pending occurrence always posts a new cash flow.
-    final wasPosted =
+    final sameTrade =
         previous != null &&
         _isPostedTrade(previous) &&
         previous.accountID == next.accountID &&
         previous.securityID == next.securityID &&
         previous.quantity?.sign == next.quantity?.sign;
+
+    // A restored trade may already have a posting status before its due date.
+    // Reconciliation still needs a date check even if the date did not change.
+    if (sameTrade &&
+        previous.date.isAtSameMomentAs(next.date) &&
+        previous.status != next.status &&
+        next.status == TransactionStatus.reconciled) {
+      HoldingService.validateTradeDate(next.date);
+      return;
+    }
+
     await _holdings.validateTradePosting(
       next.accountID,
       next.date,
-      previouslyPostedAt: wasPosted ? previous.date : null,
+      previouslyPostedAt: sameTrade ? previous.date : null,
     );
   }
 
@@ -318,6 +380,84 @@ class TransactionService {
     });
   }
 
+  /// The confirmation dialog can outlive the occurrence it was opened for.
+  Future<void> acceptPayment(
+    MoneyTransaction source, {
+    required DateTime datetime,
+    double? securityPrice,
+    double? securityToAccountRate,
+  }) {
+    return db.transaction(() async {
+      final rows = await db
+          .getTransactionsWithFullData(
+            predicate: (row, _, _, _, _, _, _) => row.id.equals(source.id),
+            limit: (_, _, _, _, _, _, _) => Limit(1, null),
+          )
+          .get();
+      final current = rows.singleOrNull;
+      if (current == null || current != source) {
+        throw const StalePaymentException();
+      }
+
+      final rate = await _paymentRate(
+        current,
+        securityPrice,
+        securityToAccountRate,
+      );
+      final payment = buildAcceptedTransaction(
+        current,
+        datetime: datetime,
+        securityPrice: securityPrice,
+        securityToAccountRate: rate,
+      );
+      if (current.recurrentInfo.isNoRecurrent) {
+        final updated = await _writeTransaction(
+          payment,
+          isEdit: true,
+          previous: current,
+        );
+        if (updated != 1) throw const StalePaymentException();
+        return;
+      }
+
+      await _loadPurchaseReceipts(rows);
+      await saveTransactionWithDetails(
+        payment,
+        isEdit: false,
+        tagIds: current.tags.map((tag) => tag.id).toList(),
+        purchaseReceipt: current.purchaseReceipt,
+      );
+
+      final changed = current.isOnLastPayment
+          ? await deleteTransaction(current.id)
+          : await setTransactionNextPayment(current);
+      if (changed != 1) throw const StalePaymentException();
+    });
+  }
+
+  Future<double> _paymentRate(
+    MoneyTransaction source,
+    double? price,
+    double? rate,
+  ) async {
+    final securityId = source.securityID;
+    if (source.recurrentInfo.isNoRecurrent ||
+        securityId == null ||
+        price == null ||
+        price <= 0) {
+      return 1;
+    }
+
+    final security = await (db.select(
+      db.securities,
+    )..where((row) => row.id.equals(securityId))).getSingle();
+    if (security.currencyId == source.account.currencyId) return 1;
+    if (rate == null || !rate.isFinite || rate <= 0) {
+      throw const RecurringTradeRateException();
+    }
+    return rate;
+  }
+
   /// Updates a recurrent transaction to its next payment iteration.
   ///
   /// This function updates a given recurrent transaction by advancing its date
@@ -327,7 +467,7 @@ class TransactionService {
     int? remainingIterations =
         transaction.recurrentInfo.ruleRecurrentLimit!.remainingIterations;
 
-    return TransactionService.instance.updateTransaction(
+    return updateTransaction(
       transaction.copyWith(
         date: transaction.followingDateToNext,
         remainingTransactions: remainingIterations != null

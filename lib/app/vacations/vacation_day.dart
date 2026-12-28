@@ -17,17 +17,19 @@ String formatVacationDate(DateTime date) =>
     DateFormat.yMMMd().format(date.toLocal());
 
 class VacationDay extends ValueNotifier<DateTime> {
-  VacationDay() : super(DateUtils.dateOnly(DateTime.now())) {
+  VacationDay({this.clock = DateTime.now})
+    : super(DateUtils.dateOnly(clock().toLocal())) {
     _lifecycle = AppLifecycleListener(onResume: _refresh);
     _refresh();
   }
 
+  final DateTime Function() clock;
   late final AppLifecycleListener _lifecycle;
   Timer? _midnight;
 
   void _refresh() {
     _midnight?.cancel();
-    final now = DateTime.now();
+    final now = clock().toLocal();
     final tomorrow = DateTime(now.year, now.month, now.day + 1);
     value = DateUtils.dateOnly(now);
     _midnight = Timer(tomorrow.difference(now), _refresh);

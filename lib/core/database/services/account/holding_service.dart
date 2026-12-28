@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:monekin/core/database/app_db.dart';
+import 'package:monekin/core/database/ferux/ferux_data.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';
 import 'package:monekin/core/database/services/account/snapshot_cash.dart';
 import 'package:monekin/core/database/services/exchange-rate/exchange_rate_service.dart';
@@ -91,6 +92,12 @@ class HoldingService {
       quantity > 0 &&
       _withinLimit(quantity, available, roundoff: roundoff);
 
+  static const _postedTradeSql = '''
+    t.type = 'N' AND t.securityID IS NOT NULL
+      AND t.intervalPeriod IS NULL
+      AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
+  ''';
+
   // One chronology for limits, validation, current positions and valuation.
   // At the same instant, buys fund sales regardless of their IDs.
   static String _tradeReplaySql(
@@ -102,9 +109,7 @@ class HoldingService {
         SELECT t.id, t.accountID, t.securityID, t.date, t.quantity, t.pricePerUnit
         FROM transactions t
         ${fullHistory ? '' : "JOIN accounts a ON a.id = t.accountID AND a.trackingMode = 'transactions'"}
-        WHERE t.type = 'N' AND t.securityID IS NOT NULL
-          AND t.intervalPeriod IS NULL
-          AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
+        WHERE $_postedTradeSql
           $tradeFilter
       ),
       trades AS (
@@ -1154,9 +1159,9 @@ class HoldingService {
     });
   }
 
-  /// Creates or replaces the portfolio snapshot for ([accountId], [date]) with
-  /// [positions] (rows with quantity <= 0 are dropped) and [cash], then rebuilds
-  /// the account's current `holdings` from its latest snapshot.
+  /// Saves the portfolio and its holdings mirror together. Only an explicitly
+  /// selected manual snapshot can be edited. A priced snapshot is a historical
+  /// valuation, even when it was the source for the editor.
   ///
   /// [cash] is the account's cash balance on [date], in the account currency. A
   /// snapshot is the account's authoritative state on its date, so this value
@@ -1164,9 +1169,6 @@ class HoldingService {
   /// `AccountService.getAccountCash`). Pass the cash the account is currently
   /// believed to have if the intent is only to update the positions.
   ///
-  /// When editing an existing snapshot, pass its id as [replaceSnapshotId]; it
-  /// is removed first so its date can change freely (and any snapshot already on
-  /// the target date is overwritten).
   Future<void> saveAccountSnapshot({
     required String accountId,
     required DateTime date,
@@ -1176,42 +1178,57 @@ class HoldingService {
     String? replaceSnapshotId,
     Map<String, SnapshotPrice>? valuations,
   }) async {
+    if (!cash.isFinite ||
+        positions.any(
+          (p) => !p.quantity.isFinite || !p.avgCostPrice.isFinite,
+        )) {
+      throw const FormatException('Snapshot values must be finite');
+    }
+
+    final active = positions.where((p) => p.quantity > 0).toList();
+    final bySecurity = {
+      for (final p in active)
+        p.securityId: (quantity: p.quantity, avgCostPrice: p.avgCostPrice),
+    };
+    if (bySecurity.length != active.length) {
+      throw const FormatException('Duplicate security in snapshot');
+    }
+
     await db.transaction(() async {
-      if (replaceSnapshotId != null) {
-        await _deletePrices(replaceSnapshotId);
+      final editingId = replaceSnapshotId == null || valuations != null
+          ? null
+          : await _editableSnapshotId(accountId, replaceSnapshotId);
+      var collision = await _snapshotAt(accountId, date, editingId);
+      if (editingId == null &&
+          valuations == null &&
+          collision?.cash == cash &&
+          await _hasPrices(collision!.id) &&
+          await _samePositions(collision.id, bySecurity)) {
+        return;
+      }
+
+      // SQLite compares snapshot instants with millisecond precision.
+      while (collision != null) {
+        date = date.add(const Duration(milliseconds: 1));
+        collision = await _snapshotAt(accountId, date, editingId);
+      }
+      final snapshotId = editingId ?? generateUUID();
+      final header = AccountSnapshotInDB(
+        id: snapshotId,
+        accountID: accountId,
+        date: date,
+        cash: cash,
+      );
+      if (editingId != null) {
+        await db.update(db.accountSnapshots).replace(header);
         await (db.delete(
-          db.accountSnapshots,
-        )..where((tbl) => tbl.id.equals(replaceSnapshotId))).go();
+          db.holdingSnapshots,
+        )..where((p) => p.snapshotID.equals(snapshotId))).go();
+      } else {
+        await db.into(db.accountSnapshots).insert(header);
       }
 
-      if (valuations == null) {
-        final replaced =
-            await (db.select(db.accountSnapshots)..where(
-                  (tbl) =>
-                      tbl.accountID.equals(accountId) & tbl.date.equals(date),
-                ))
-                .getSingleOrNull();
-        if (replaced != null) await _deletePrices(replaced.id);
-        await (db.delete(db.accountSnapshots)..where(
-              (tbl) => tbl.accountID.equals(accountId) & tbl.date.equals(date),
-            ))
-            .go();
-      }
-
-      final snapshotId = generateUUID();
-      await db
-          .into(db.accountSnapshots)
-          .insert(
-            AccountSnapshotInDB(
-              id: snapshotId,
-              accountID: accountId,
-              date: date,
-              cash: cash,
-            ),
-          );
-
-      for (final p in positions) {
-        if (p.quantity <= 0) continue;
+      for (final p in active) {
         await db
             .into(db.holdingSnapshots)
             .insert(
@@ -1241,9 +1258,58 @@ class HoldingService {
           );
         }
       }
+      await syncHoldingsFromLatestSnapshot(accountId);
     });
+  }
 
-    await syncHoldingsFromLatestSnapshot(accountId);
+  Future<String?> _editableSnapshotId(String accountId, String id) async {
+    final source =
+        await (db.select(db.accountSnapshots)
+              ..where((s) => s.accountID.equals(accountId) & s.id.equals(id)))
+            .getSingleOrNull();
+    if (source == null) throw const PortfolioChanged();
+    return await _hasPrices(id) ? null : id;
+  }
+
+  Future<bool> _hasPrices(String id) async {
+    final row = await db
+        .customSelect(
+          'SELECT EXISTS(SELECT 1 FROM ferux_snapshot_prices WHERE snapshot_id = ?) AS priced',
+          variables: [Variable.withString(id)],
+        )
+        .getSingle();
+    return row.read<bool>('priced');
+  }
+
+  Future<AccountSnapshotInDB?> _snapshotAt(
+    String accountId,
+    DateTime date,
+    String? editingId,
+  ) {
+    final query = db.select(db.accountSnapshots)
+      ..where(
+        (s) =>
+            s.accountID.equals(accountId) &
+            s.date.julianday.equalsExp(Variable.withDateTime(date).julianday),
+      )
+      ..limit(1);
+    if (editingId != null) query.where((s) => s.id.isNotValue(editingId));
+    return query.getSingleOrNull();
+  }
+
+  Future<bool> _samePositions(
+    String snapshotId,
+    Map<String, ({double quantity, double avgCostPrice})> positions,
+  ) async {
+    final saved = await (db.select(
+      db.holdingSnapshots,
+    )..where((p) => p.snapshotID.equals(snapshotId))).get();
+    return saved.length == positions.length &&
+        saved.every(
+          (p) =>
+              positions[p.securityID] ==
+              (quantity: p.quantity, avgCostPrice: p.avgCostPrice),
+        );
   }
 
   Future<void> _deletePrices(String snapshotId) async {
@@ -1260,10 +1326,21 @@ class HoldingService {
     String accountId,
   ) async {
     await db.transaction(() async {
+      final deleted =
+          await (db.delete(db.accountSnapshots)..where(
+                (s) => s.accountID.equals(accountId) & s.id.equals(snapshotId),
+              ))
+              .go();
+      if (deleted == 0) return;
       await _deletePrices(snapshotId);
-      await (db.delete(
-        db.accountSnapshots,
-      )..where((tbl) => tbl.id.equals(snapshotId))).go();
+      await db.customUpdate(
+        'DELETE FROM ferux_settings WHERE key = ? AND value = ?',
+        variables: [
+          Variable.withString('$snapshotCashAnchorPrefix$snapshotId'),
+          Variable.withString(accountId),
+        ],
+        updates: {db.accountSnapshots},
+      );
       await syncHoldingsFromLatestSnapshot(accountId);
     });
   }
@@ -1332,7 +1409,8 @@ class HoldingService {
   ///   trade moves no cash (the money already left the account when the
   ///   position was funded), so only the position is reconstructed. Positions
   ///   that do have trades are realigned with them, since that is what
-  ///   transactions mode considers the truth.
+  ///   transactions mode considers the truth. When the ledger has no cash
+  ///   trades, the effective snapshot also anchors cash.
   ///
   /// Only the *current* positions are converted: valuations before [date] keep
   /// coming from whatever history the new source already holds.
@@ -1345,7 +1423,7 @@ class HoldingService {
     DateTime? date,
     String? anchorTradeTitle,
     double snapshotCash = 0,
-  }) async {
+  }) => db.transaction(() async {
     final effectiveDate = date ?? _now();
     final positions = await _positionsAt(
       effectiveDate,
@@ -1370,6 +1448,7 @@ class HoldingService {
       return;
     }
 
+    await _carrySnapshotCash(accountId, effectiveDate);
     for (final p in positions) {
       final replayed = await _replayTrades(accountId, p.securityID);
 
@@ -1387,6 +1466,27 @@ class HoldingService {
 
       await recomputeHolding(accountId: accountId, securityId: p.securityID);
     }
+  });
+
+  Future<void> _carrySnapshotCash(String accountId, DateTime date) async {
+    // Keep an earlier anchor when the user has since recorded real trades.
+    // Their cash movements belong to the ledger. Zero-cash opening positions
+    // and pending, voided or future trades do not take over the cash balance.
+    await db.customUpdate(
+      '''
+      INSERT OR IGNORE INTO ferux_settings (key, value)
+      SELECT '$snapshotCashAnchorPrefix' || s.id, s.accountID FROM accountSnapshots s
+      WHERE s.id = (${latestSnapshotIdSql('?1', '?2')})
+        AND NOT EXISTS (
+          SELECT 1 FROM transactions t
+          WHERE t.accountID = ?1 AND $_postedTradeSql
+            AND t.value <> 0
+            AND julianday(t.date) <= julianday(?2)
+        )
+      ''',
+      variables: [Variable.withString(accountId), Variable.withDateTime(date)],
+      updates: {db.accountSnapshots},
+    );
   }
 
   /// Inserts the cash leg of a trade. Goes through [db] (and not

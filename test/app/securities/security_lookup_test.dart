@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 
 class _Markets extends Fake implements MarketDataService {
   final firstPrice = Completer<MarketQuote?>();
+  final secondPrice = Completer<MarketQuote?>();
   final queries = <(String, StockExchange)>[];
 
   @override
@@ -42,9 +43,7 @@ class _Markets extends Fake implements MarketDataService {
   @override
   Future<MarketQuote?> getQuote(String symbol) async {
     if (symbol == 'FIRST.ME') return firstPrice.future;
-    if (symbol == 'SECOND.ME') {
-      return MarketQuote(symbol: symbol, currencyCode: 'RUB', price: 37.25);
-    }
+    if (symbol == 'SECOND.ME') return secondPrice.future;
     return null;
   }
 }
@@ -84,6 +83,36 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  AmountAndCurrencyFormField price(WidgetTester tester) =>
+      tester.widget(find.byType(AmountAndCurrencyFormField));
+
+  Future<void> enterPrice(WidgetTester tester) async {
+    final controller = price(tester).amountController;
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) => widget is TextFormField && widget.controller == controller,
+      ),
+      '279',
+    );
+  }
+
+  Future<void> lookup(WidgetTester tester, Finder field, String text) async {
+    await tester.enterText(field, text);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Stock $text'), findsOneWidget);
+  }
+
+  Future<void> pumpUntil(WidgetTester tester, bool Function() condition) async {
+    for (var i = 0; i < 50 && !condition(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      );
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    expect(condition(), isTrue);
+  }
+
   Future<void> openEditor(WidgetTester tester, _Markets markets) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -112,26 +141,7 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-  }
-
-  AmountAndCurrencyFormField price(WidgetTester tester) =>
-      tester.widget(find.byType(AmountAndCurrencyFormField));
-
-  Future<void> lookup(WidgetTester tester, Finder field, String text) async {
-    await tester.enterText(field, text);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump();
-    expect(find.text('Stock $text'), findsOneWidget);
-  }
-
-  Future<void> pumpUntil(WidgetTester tester, bool Function() condition) async {
-    for (var i = 0; i < 50 && !condition(); i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await tester.pump();
-    }
-    expect(condition(), isTrue);
+    await pumpUntil(tester, () => price(tester).currency != null);
   }
 
   testWidgets('lookup follows name, ticker and market, ignoring late quotes', (
@@ -156,6 +166,9 @@ void main() {
 
     await lookup(tester, ticker, 'SECOND');
     await tester.tap(find.text('Stock SECOND'));
+    markets.secondPrice.complete(
+      const MarketQuote(symbol: 'SECOND.ME', currencyCode: 'RUB', price: 37.25),
+    );
     await pumpUntil(
       tester,
       () => price(tester).amountController.text.isNotEmpty,
@@ -177,27 +190,157 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('renaming a selected stock keeps its pending quote', (
+    tester,
+  ) async {
+    final markets = _Markets();
+    await openEditor(tester, markets);
+    final fields = find.byType(TextFormField);
+    final name = fields.first;
+    await lookup(tester, name, 'FIRST');
+    await tester.tap(find.text('Stock FIRST'));
+    await tester.pump();
+
+    await lookup(tester, name, 'Renamed');
+    markets.firstPrice.complete(
+      const MarketQuote(symbol: 'FIRST.ME', currencyCode: 'RUB', price: 271),
+    );
+    await pumpUntil(
+      tester,
+      () => price(tester).amountController.text.isNotEmpty,
+    );
+    expect(tester.widget<TextFormField>(name).controller!.text, 'Renamed');
+    expect(
+      tester.widget<TextFormField>(fields.at(1)).controller!.text,
+      'FIRST.ME',
+    );
+    expect(price(tester).amountController.text, '271');
+    expect(price(tester).currency!.code, 'RUB');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('choosing a replacement by name ignores the first quote', (
+    tester,
+  ) async {
+    final markets = _Markets();
+    await openEditor(tester, markets);
+    final name = find.byType(TextFormField).first;
+    for (final symbol in ['FIRST', 'SECOND']) {
+      await lookup(tester, name, symbol);
+      await tester.tap(find.text('Stock $symbol'));
+      await tester.pump();
+    }
+
+    markets.firstPrice.complete(
+      const MarketQuote(symbol: 'FIRST.ME', currencyCode: 'USD', price: 99),
+    );
+    await tester.pump();
+    expect(price(tester).amountController.text, isEmpty);
+    expect(price(tester).currency!.code, 'EUR');
+    markets.secondPrice.complete(
+      const MarketQuote(symbol: 'SECOND.ME', currencyCode: 'RUB', price: 37.25),
+    );
+    await pumpUntil(
+      tester,
+      () => price(tester).amountController.text.isNotEmpty,
+    );
+    expect(price(tester).amountController.text, '37.25');
+    expect(price(tester).currency!.code, 'RUB');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  for (final byTicker in [false, true]) {
+    testWidgets(
+      'a different stock gets its own quote after manual input, byTicker $byTicker',
+      (tester) async {
+        final markets = _Markets();
+        await openEditor(tester, markets);
+        final fields = find.byType(TextFormField);
+        await lookup(tester, fields.first, 'FIRST');
+        await tester.tap(find.text('Stock FIRST'));
+        await tester.pump();
+
+        final field = price(tester);
+        field.onCurrencySelected(field.currency!);
+        if (byTicker) await enterPrice(tester);
+
+        await lookup(tester, fields.at(byTicker ? 1 : 0), 'SECOND');
+        await tester.tap(find.text('Stock SECOND'));
+        await tester.pump();
+        markets.secondPrice.complete(
+          const MarketQuote(
+            symbol: 'SECOND.ME',
+            currencyCode: 'USD',
+            price: 37,
+          ),
+        );
+        await pumpUntil(
+          tester,
+          () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+        );
+        markets.firstPrice.complete(
+          const MarketQuote(
+            symbol: 'FIRST.ME',
+            currencyCode: 'RUB',
+            price: 271,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(price(tester).currency!.code, 'USD');
+        expect(price(tester).amountController.text, '37');
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
+  testWidgets(
+    'reselecting the same stock keeps its manual price and currency',
+    (tester) async {
+      final markets = _Markets();
+      await openEditor(tester, markets);
+      final name = find.byType(TextFormField).first;
+      await lookup(tester, name, 'FIRST');
+      await tester.tap(find.text('Stock FIRST'));
+      await tester.pump();
+
+      final field = price(tester);
+      field.onCurrencySelected(field.currency!);
+      await enterPrice(tester);
+      await lookup(tester, name, 'FIRST');
+      await tester.tap(find.text('Stock FIRST'));
+      await tester.pump();
+      markets.firstPrice.complete(
+        const MarketQuote(symbol: 'FIRST.ME', currencyCode: 'RUB', price: 271),
+      );
+      await pumpUntil(
+        tester,
+        () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+      );
+      expect(price(tester).currency!.code, 'EUR');
+      expect(price(tester).amountController.text, '279');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    },
+  );
+
   for (final timing in ['before selection', 'while loading the quote']) {
     testWidgets(
       'price entered $timing keeps its amount and gets market currency',
       (tester) async {
         final markets = _Markets();
         await openEditor(tester, markets);
-        await pumpUntil(tester, () => price(tester).currency != null);
         expect(price(tester).currency!.code, 'EUR');
 
-        final controller = price(tester).amountController;
-        final amount = find.byWidgetPredicate(
-          (widget) =>
-              widget is TextFormField && widget.controller == controller,
-        );
-        if (timing == 'before selection') await tester.enterText(amount, '279');
+        if (timing == 'before selection') await enterPrice(tester);
 
         await lookup(tester, find.byType(TextFormField).first, 'FIRST');
         await tester.tap(find.text('Stock FIRST'));
         await tester.pump();
         if (timing == 'while loading the quote') {
-          await tester.enterText(amount, '279');
+          await enterPrice(tester);
         }
 
         markets.firstPrice.complete(
@@ -220,7 +363,6 @@ void main() {
     (tester) async {
       final markets = _Markets();
       await openEditor(tester, markets);
-      await pumpUntil(tester, () => price(tester).currency != null);
       await lookup(tester, find.byType(TextFormField).first, 'FIRST');
       await tester.tap(find.text('Stock FIRST'));
       await tester.pump();

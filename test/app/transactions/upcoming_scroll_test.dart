@@ -46,24 +46,31 @@ class _LedgerState extends TransactionListComponentState {
         days: 1,
       );
       return buildSplittedList(
-        upcoming: const [],
-        upcomingCount: 0,
-        settled: [
-          TransactionRow(expense('Parent', 1), group: group),
-          if (limit > size) TransactionRow(expense('Earlier', 50)),
-        ],
+        upcomingPage: const (rows: [], paymentCount: 0),
+        settledPage: (
+          paymentCount: limit > size ? size + 1 : limit,
+          rows: [
+            TransactionRow(expense('Parent', 1), group: group),
+            if (limit > size) TransactionRow(expense('Earlier', 50)),
+          ],
+        ),
       );
     }
 
     return buildSplittedList(
-      upcomingCount: count,
-      upcoming: List.generate(
-        count,
-        (i) => TransactionRow(expense('Future $i', 5)),
+      upcomingPage: (
+        paymentCount: count,
+        rows: List.generate(
+          count,
+          (i) => TransactionRow(expense('Future $i', 5)),
+        ),
       ),
-      settled: List.generate(
-        24,
-        (i) => TransactionRow(expense('Posted $i', 10)),
+      settledPage: (
+        paymentCount: 24,
+        rows: List.generate(
+          24,
+          (i) => TransactionRow(expense('Posted $i', 10)),
+        ),
       ),
     );
   }

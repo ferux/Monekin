@@ -85,6 +85,8 @@ class AccountSnapshotWithPositions {
 
   bool get isEmpty => positions.isEmpty;
 
+  bool get hasPrices => positions.any((p) => p.valuation != null);
+
   bool get currenciesInferred =>
       positions.any((p) => p.valuation?.inferred == true);
 
