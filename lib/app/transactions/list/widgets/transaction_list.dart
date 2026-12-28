@@ -172,7 +172,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
             return widget.onEmptyList;
           }
 
-          return buildFlatList(page.rows, paymentCount: page.paymentCount);
+          return buildFlatList(page);
         },
       );
     }
@@ -217,21 +217,15 @@ class TransactionListComponentState extends State<TransactionListComponent> {
           return widget.onEmptyList;
         }
 
-        return buildSplittedList(
-          upcoming: upcoming.rows,
-          settled: settled.rows,
-          upcomingCount: upcoming.paymentCount,
-          settledCount: settled.paymentCount,
-        );
+        return buildSplittedList(upcomingPage: upcoming, settledPage: settled);
       },
     );
   }
 
-  Widget buildFlatList(
-    List<TransactionRow> transactions, {
-    required int paymentCount,
-  }) {
-    _pageLoaded(paymentCount);
+  Widget buildFlatList(LedgerPage page) {
+    final transactions = page.rows;
+    _pageLoaded(page.paymentCount);
+
     return ListView.separated(
       physics: widget.isScrollable
           ? null
@@ -276,20 +270,20 @@ class TransactionListComponentState extends State<TransactionListComponent> {
     );
   }
 
-  /// Renders the [settled] transactions below the viewport anchor and the
-  /// [upcoming] ones above it, so that the user can scroll up to reach the
+  /// Renders the [settledPage] transactions below the viewport anchor and the
+  /// [upcomingPage] ones above it, so that the user can scroll up to reach the
   /// payments that are still to be made.
   ///
-  /// [upcoming] must be sorted oldest-first: within a sliver placed before the
+  /// [upcomingPage] must be sorted oldest-first: within a sliver placed before the
   /// anchor, the child at index 0 is the one laid out closest to it.
   Widget buildSplittedList({
-    required List<TransactionRow> upcoming,
-    required List<TransactionRow> settled,
-    required int upcomingCount,
-    required int settledCount,
+    required LedgerPage upcomingPage,
+    required LedgerPage settledPage,
   }) {
     const centerKey = ValueKey('center-list');
-    _pageLoaded(settledCount);
+    final upcoming = upcomingPage.rows;
+    final settled = settledPage.rows;
+    _pageLoaded(settledPage.paymentCount);
 
     final list = CustomScrollView(
       controller: listScrollController,
@@ -344,7 +338,7 @@ class TransactionListComponentState extends State<TransactionListComponent> {
               if (upcoming.isNotEmpty) {
                 if (index == 0) {
                   return _UpcomingTransactionsBanner(
-                    count: upcomingCount,
+                    count: upcomingPage.paymentCount,
                     bottomPadding: widget.listPadding?.bottom ?? 0,
                   );
                 }

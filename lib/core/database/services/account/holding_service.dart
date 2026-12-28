@@ -92,6 +92,12 @@ class HoldingService {
       quantity > 0 &&
       _withinLimit(quantity, available, roundoff: roundoff);
 
+  static const _postedTradeSql = '''
+    t.type = 'N' AND t.securityID IS NOT NULL
+      AND t.intervalPeriod IS NULL
+      AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
+  ''';
+
   // One chronology for limits, validation, current positions and valuation.
   // At the same instant, buys fund sales regardless of their IDs.
   static String _tradeReplaySql(
@@ -103,9 +109,7 @@ class HoldingService {
         SELECT t.id, t.accountID, t.securityID, t.date, t.quantity, t.pricePerUnit
         FROM transactions t
         ${fullHistory ? '' : "JOIN accounts a ON a.id = t.accountID AND a.trackingMode = 'transactions'"}
-        WHERE t.type = 'N' AND t.securityID IS NOT NULL
-          AND t.intervalPeriod IS NULL
-          AND (t.status IS NULL OR t.status NOT IN ('V', 'P'))
+        WHERE $_postedTradeSql
           $tradeFilter
       ),
       trades AS (
@@ -1183,7 +1187,8 @@ class HoldingService {
 
     final active = positions.where((p) => p.quantity > 0).toList();
     final bySecurity = {
-      for (final p in active) p.securityId: (p.quantity, p.avgCostPrice),
+      for (final p in active)
+        p.securityId: (quantity: p.quantity, avgCostPrice: p.avgCostPrice),
     };
     if (bySecurity.length != active.length) {
       throw const FormatException('Duplicate security in snapshot');
@@ -1294,14 +1299,16 @@ class HoldingService {
 
   Future<bool> _samePositions(
     String snapshotId,
-    Map<String, (double, double)> positions,
+    Map<String, ({double quantity, double avgCostPrice})> positions,
   ) async {
     final saved = await (db.select(
       db.holdingSnapshots,
     )..where((p) => p.snapshotID.equals(snapshotId))).get();
     return saved.length == positions.length &&
         saved.every(
-          (p) => positions[p.securityID] == (p.quantity, p.avgCostPrice),
+          (p) =>
+              positions[p.securityID] ==
+              (quantity: p.quantity, avgCostPrice: p.avgCostPrice),
         );
   }
 
@@ -1472,9 +1479,8 @@ class HoldingService {
       WHERE s.id = (${latestSnapshotIdSql('?1', '?2')})
         AND NOT EXISTS (
           SELECT 1 FROM transactions t
-          WHERE t.accountID = ?1 AND t.type = 'N' AND t.securityID IS NOT NULL
-            AND t.value <> 0 AND t.intervalPeriod IS NULL
-            AND (t.status IS NULL OR t.status NOT IN ('P', 'V'))
+          WHERE t.accountID = ?1 AND $_postedTradeSql
+            AND t.value <> 0
             AND julianday(t.date) <= julianday(?2)
         )
       ''',

@@ -428,8 +428,8 @@ class AccountService {
   ///
   /// In holdings mode `d` is the date of the latest snapshot on or before `t`.
   /// In transactions mode it is the selected cash anchor, effective from its
-  /// original date. The two
-  /// ledgers cancel out, leaving `snapshotCash + the flows posted after d`.
+  /// original date. The two ledgers cancel out, leaving
+  /// `snapshotCash + the flows posted after d`.
   /// Accounts with no snapshot on or before `t` contribute 0, so every other
   /// account keeps its plain ledger balance.
   ///
@@ -526,9 +526,9 @@ class AccountService {
   ///
   /// Each account contributes its opening balance, its **cash ledger** (income,
   /// expense, transfers, and investment-type rows), the market value of its
-  /// **holdings** and, for accounts tracked in [AccountTrackingMode.holdings],
-  /// the cash declared in its latest portfolio snapshot
-  /// ([_getSnapshotCashAdjustment]).
+  /// **holdings** and any cash correction from the latest applicable snapshot.
+  /// In transactions mode only cash explicitly carried over when switching
+  /// modes qualifies ([_getSnapshotCashAdjustment]).
   ///
   /// You can add filters for the transactions that will be taken into account to calculate
   /// this balance, via the [trFilters] param. We will overwrite the accountsIds and the maxDate

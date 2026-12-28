@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:monekin/core/database/ferux/ferux_migrations.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -241,6 +242,10 @@ void main() {
 
   test('balances are unchanged: every snapshot anchor nets to zero', () {
     final db = migrateSampleMutated(injectLedger);
+
+    // The production query also reads the fork's cash carry-over settings.
+    // The upstream sample has none, just like a fresh migration.
+    db.execute(File(feruxMigrationPath(2)).readAsStringSync());
 
     // Backfilling with the ledger cash means the runtime correction has
     // nothing to correct yet, so no balance, chart or net-worth point moves on
