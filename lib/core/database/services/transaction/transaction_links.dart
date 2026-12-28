@@ -1,5 +1,7 @@
 part of 'transaction_service.dart';
 
+typedef LedgerPage = ({List<TransactionRow> rows, int paymentCount});
+
 class TransactionRow {
   const TransactionRow(this.transaction, {this.parent, this.group});
 
@@ -118,6 +120,13 @@ extension TransactionLinks on TransactionService {
           OrderBy([OrderingTerm.desc(tx.date)]),
       limit: limit,
     );
+  }
+
+  /// Count the query result before same-day payments are nested under a parent.
+  Future<LedgerPage> readLedgerPage(List<MoneyTransaction> payments) async {
+    final paymentCount = payments.length;
+    final rows = await rowsWithLinks(payments);
+    return (rows: rows, paymentCount: paymentCount);
   }
 
   /// Fetch only the edges touching this page. References outside the page

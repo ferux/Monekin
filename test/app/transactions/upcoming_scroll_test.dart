@@ -48,6 +48,7 @@ class _LedgerState extends TransactionListComponentState {
       return buildSplittedList(
         upcoming: const [],
         upcomingCount: 0,
+        settledCount: limit > size ? size + 1 : limit,
         settled: [
           TransactionRow(expense('Parent', 1), group: group),
           if (limit > size) TransactionRow(expense('Earlier', 50)),
@@ -57,6 +58,7 @@ class _LedgerState extends TransactionListComponentState {
 
     return buildSplittedList(
       upcomingCount: count,
+      settledCount: 24,
       upcoming: List.generate(
         count,
         (i) => TransactionRow(expense('Future $i', 5)),
