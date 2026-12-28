@@ -15,6 +15,8 @@ SnackbarParams transactionWriteError(
       action: t.transaction.next_payments.accept_today,
     ),
     MissingTransactionException() => t.transaction.list.transaction_missing,
+    StalePaymentException() => t.transaction.list.stale_payment,
+    RecurringTradeRateException() => t.ferux_fx.recurring_trade_rate_missing,
     InvalidTransactionCategoryException() =>
       t.transaction.list.category_unavailable,
     SavingsAccountException() => t.ferux_links.savings_transfer_only,
