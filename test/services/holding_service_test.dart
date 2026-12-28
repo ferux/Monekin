@@ -4,7 +4,6 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:monekin/core/services/market_data/market_data_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/holding_service.dart';
 import 'package:monekin/core/database/services/account/security_service.dart';

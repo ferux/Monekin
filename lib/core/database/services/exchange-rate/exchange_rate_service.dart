@@ -165,25 +165,54 @@ class ExchangeRateService {
   }) async {
     if (fromCurrency == toCurrency) return 1;
 
-    return db.transaction(() async {
-      final preferred =
-          await (db.select(db.userSettings)..where(
-                (s) => s.settingKey.equalsValue(SettingKey.preferredCurrency),
-              ))
-              .getSingleOrNull();
-      if (preferred == null) return null;
+    return _conversion(fromCurrency, toCurrency, date).getSingleOrNull();
+  }
 
-      Future<double?> rateToPreferred(String currency) async {
-        if (currency == preferred.settingValue) return 1;
+  /// Follow changes in both quotes and their base as one consistent conversion.
+  Stream<double?> watchExchangeRate({
+    required String fromCurrency,
+    required String toCurrency,
+    required DateTime date,
+  }) {
+    if (fromCurrency == toCurrency) return Stream.value(1);
 
-        final quote = await _lastExchangeRate(currency, date).getSingleOrNull();
-        final rate = quote?.exchangeRate;
-        return rate != null && rate.isFinite && rate > 0 ? rate : null;
+    return _conversion(
+      fromCurrency,
+      toCurrency,
+      date,
+    ).watchSingleOrNull().distinct();
+  }
+
+  Selectable<double?> _conversion(String from, String to, DateTime date) {
+    final settings = db.userSettings;
+    final quotes = db.exchangeRates;
+    final day = const DateTypeConverter().toSql(date);
+
+    Expression<double> quote(String code) {
+      final latest = db.selectOnly(quotes)
+        ..addColumns([quotes.exchangeRate])
+        ..where(
+          quotes.currencyCode.equals(code) &
+              quotes.date.isSmallerOrEqualValue(day),
+        )
+        ..orderBy([OrderingTerm.desc(quotes.date)])
+        ..limit(1);
+      return subqueryExpression<double>(latest);
+    }
+
+    final source = quote(from);
+    final destination = quote(to);
+    final query = db.selectOnly(settings)
+      ..addColumns([settings.settingValue, source, destination])
+      ..where(settings.settingKey.equalsValue(SettingKey.preferredCurrency));
+
+    return query.map((row) {
+      final preferred = row.read(settings.settingValue);
+      final fromRate = from == preferred ? 1.0 : row.read(source);
+      final toRate = to == preferred ? 1.0 : row.read(destination);
+      if (fromRate == null || toRate == null || fromRate <= 0 || toRate <= 0) {
+        return null;
       }
-
-      final fromRate = await rateToPreferred(fromCurrency);
-      final toRate = await rateToPreferred(toCurrency);
-      if (fromRate == null || toRate == null) return null;
 
       final rate = fromRate / toRate;
       return rate.isFinite && rate > 0 ? rate : null;

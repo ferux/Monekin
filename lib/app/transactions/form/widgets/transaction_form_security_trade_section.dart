@@ -25,6 +25,50 @@ class TransactionFormSecurityTradeSection extends StatelessWidget {
     final t = Translations.of(context);
     final accountCurrency = c.fromAccount?.currency;
     final securityCurrency = c.securityCurrency;
+    if (c.isOpeningPosition) {
+      final labels = t.assets.holdings;
+      final opening = c.transactionToEdit!;
+      return Padding(
+        padding: padding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Text(
+              labels.opening_position,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            _positionRow(
+              labels.quantity,
+              BlurBasedOnPrivateMode(
+                child: Text(
+                  UINumberFormatter.decimal(
+                    amountToConvert: opening.quantity!,
+                    decimalDigits: 8,
+                  ).getFormattedAmount(),
+                ),
+              ),
+            ),
+            if (securityCurrency != null)
+              _positionRow(
+                labels.avg_cost,
+                CurrencyDisplayer(
+                  amountToConvert: opening.pricePerUnit ?? 0,
+                  currency: securityCurrency,
+                ),
+              ),
+            _positionRow(
+              labels.cash_movement,
+              CurrencyDisplayer(
+                amountToConvert: opening.value,
+                currency: accountCurrency,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final available = c.securityTradeIsBuy
         ? null
         : c.securityTradeAvailableUnits;
@@ -147,6 +191,17 @@ class TransactionFormSecurityTradeSection extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+
+  Widget _positionRow(String label, Widget value) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      spacing: 12,
+      children: [
+        Flexible(child: Text(label)),
+        Flexible(child: value),
+      ],
     );
   }
 }

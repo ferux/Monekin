@@ -4,7 +4,6 @@ import 'package:monekin/app/transactions/form/widgets/transaction_form_amount_bl
 import 'package:monekin/app/transactions/widgets/transaction_rate.dart';
 import 'package:monekin/core/database/app_db.dart';
 import 'package:monekin/core/database/services/account/account_service.dart';
-import 'package:monekin/core/extensions/numbers.extensions.dart';
 import 'package:monekin/core/models/account/account.dart';
 import 'package:monekin/core/models/supported-icon/icon_displayer.dart';
 import 'package:monekin/core/models/transaction/transaction_exchange.dart';
@@ -72,145 +71,125 @@ class _DualLegBody extends StatelessWidget {
     final topOut = c.dualLegTopIsOutflow;
     final custom = c.customTransferAmounts;
 
-    Widget buildLegs(double? referenceRate) {
-      final rate = referenceRate ?? 1;
-      final sourceAmount = c.transactionValue.abs();
-      final defaultDest = differentCurrency
-          ? (sourceAmount * rate).roundWithDecimals(
-              effectiveTo.currency.decimalPlaces,
-            )
-          : sourceAmount;
-      final override = c.valueInDestinyToNumber;
-      final destAmount = override ?? defaultDest;
-      final applied =
-          differentCurrency && (override != null || referenceRate != null)
-          ? TransactionExchange.between(
-              source: effectiveFrom.currency,
-              sent: sourceAmount,
-              destination: effectiveTo.currency,
-              received: destAmount,
-            )
-          : null;
-      final reference = differentCurrency && referenceRate != null
-          ? TransactionExchange.between(
-              source: effectiveFrom.currency,
-              sent: 1,
-              destination: effectiveTo.currency,
-              received: referenceRate,
-            )
-          : null;
+    final referenceRate = c.transferRate;
+    final sourceAmount = c.transferDebit.abs();
+    final defaultDest = c.defaultTransferCredit;
+    final override = c.valueInDestinyToNumber;
+    final destAmount = c.transferCredit;
+    final applied = differentCurrency
+        ? TransactionExchange.between(
+            source: effectiveFrom.currency,
+            sent: sourceAmount,
+            destination: effectiveTo.currency,
+            received: destAmount,
+          )
+        : null;
+    final reference = differentCurrency && referenceRate != null
+        ? TransactionExchange.between(
+            source: effectiveFrom.currency,
+            sent: 1,
+            destination: effectiveTo.currency,
+            received: referenceRate,
+          )
+        : null;
 
-      void openAmount({required bool isSource}) {
-        if (isSource) {
-          c.openTransferSourceAmountSelector(context);
-        } else {
-          c.openTransferDestinationAmountSelector(
-            context,
-            defaultDestinationAmount: defaultDest,
-            linkedRate: custom ? null : rate,
-          );
-        }
+    void openAmount({required bool isSource}) {
+      if (isSource) {
+        c.openTransferSourceAmountSelector(context);
+      } else {
+        c.openTransferDestinationAmountSelector(
+          context,
+          defaultDestinationAmount: defaultDest,
+          linkedRate: custom ? null : referenceRate,
+        );
       }
+    }
 
-      final topAmount = topOut ? sourceAmount : destAmount;
-      final bottomAmount = topOut ? destAmount : sourceAmount;
+    final topAmount = topOut ? sourceAmount : destAmount;
+    final bottomAmount = topOut ? destAmount : sourceAmount;
 
-      final diff = destAmount - sourceAmount;
-      final showDifference =
-          custom &&
-          !differentCurrency &&
-          effectiveTo != null &&
-          !TransactionFormController.nearlyEqualMoney(destAmount, sourceAmount);
+    final diff = destAmount == null ? null : destAmount - sourceAmount;
+    final showDifference =
+        custom &&
+        !differentCurrency &&
+        effectiveTo != null &&
+        diff != null &&
+        !TransactionFormController.nearlyEqualMoney(diff, 0);
 
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _DualLegCard(
-            key: c.dualLegTopCardKey,
-            label: topOut
-                ? t.transfer.form.label_from
-                : t.transfer.form.label_to,
-            account: from,
-            isOutflow: topOut,
-            amount: topAmount,
-            onTapAccount: () => c.pickFromAccount(context),
-            onTapAmount: () => openAmount(isSource: topOut),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _DualLegCard(
+          key: c.dualLegTopCardKey,
+          label: topOut ? t.transfer.form.label_from : t.transfer.form.label_to,
+          account: from,
+          isOutflow: topOut,
+          amount: topAmount,
+          onTapAccount: () => c.pickFromAccount(context),
+          onTapAmount: () => openAmount(isSource: topOut),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _DualLegDirectionButton(
+                reversed: c.dualLegFlowReversed,
+                disabled: to == null,
+                onPressed: c.toggleDualLegFlowDirection,
+              ),
+              _CustomAmountsChip(
+                active: custom,
+                onPressed: () => c.setCustomTransferAmounts(!custom),
+              ),
+              if (reference != null &&
+                  (applied == null || destAmount != defaultDest))
+                _FxChip(label: t.currencies.exchange_rate, exchange: reference),
+              if (applied != null)
+                _FxChip(
+                  label: override != null
+                      ? t.ferux_fx.effective_rate
+                      : t.currencies.exchange_rate,
+                  exchange: applied,
+                ),
+              if (showDifference)
+                BlurBasedOnPrivateMode(
+                  child: _InfoChip(
+                    label:
+                        '${diff.isNegative ? '-' : '+'}'
+                        '${_formatMoney(diff.abs(), effectiveTo.currency)} '
+                        '${t.transfer.form.difference}',
+                  ),
+                ),
+            ],
           ),
+        ),
+        if (differentCurrency && destAmount == null)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                _DualLegDirectionButton(
-                  reversed: c.dualLegFlowReversed,
-                  disabled: to == null,
-                  onPressed: c.toggleDualLegFlowDirection,
-                ),
-                _CustomAmountsChip(
-                  active: custom,
-                  onPressed: () => c.setCustomTransferAmounts(!custom),
-                ),
-                if (reference != null &&
-                    (applied == null || destAmount != defaultDest))
-                  _FxChip(
-                    label: t.currencies.exchange_rate,
-                    exchange: reference,
-                  ),
-                if (applied != null)
-                  _FxChip(
-                    label: override != null
-                        ? t.ferux_fx.effective_rate
-                        : t.currencies.exchange_rate,
-                    exchange: applied,
-                  ),
-                if (showDifference)
-                  BlurBasedOnPrivateMode(
-                    child: _InfoChip(
-                      label:
-                          '${diff.isNegative ? '-' : '+'}'
-                          '${_formatMoney(diff.abs(), effectiveTo.currency)} '
-                          '${t.transfer.form.difference}',
-                    ),
-                  ),
-              ],
-            ),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(t.ferux_fx.enter_transfer_credit),
           ),
-          ShakeWidget(
-            duration: const Duration(milliseconds: 200),
-            shakeCount: 1,
-            shakeOffset: 10,
-            key: c.shakeKey,
-            child: _DualLegCard(
-              key: c.dualLegBottomCardKey,
-              label: topOut
-                  ? t.transfer.form.label_to
-                  : t.transfer.form.label_from,
-              account: to,
-              isOutflow: !topOut,
-              amount: bottomAmount,
-              onTapAccount: () => c.pickTransferAccount(context),
-              onTapAmount: () => openAmount(isSource: !topOut),
-            ),
+        ShakeWidget(
+          duration: const Duration(milliseconds: 200),
+          shakeCount: 1,
+          shakeOffset: 10,
+          key: c.shakeKey,
+          child: _DualLegCard(
+            key: c.dualLegBottomCardKey,
+            label: topOut
+                ? t.transfer.form.label_to
+                : t.transfer.form.label_from,
+            account: to,
+            isOutflow: !topOut,
+            amount: bottomAmount,
+            onTapAccount: () => c.pickTransferAccount(context),
+            onTapAmount: () => openAmount(isSource: !topOut),
           ),
-        ],
-      );
-    }
-
-    if (differentCurrency) {
-      return StreamBuilder<double>(
-        stream: c.transferRate,
-        key: ValueKey((
-          effectiveFrom.currency.code,
-          effectiveTo.currency.code,
-          c.date,
-        )),
-        builder: (context, snap) => buildLegs(snap.data),
-      );
-    }
-
-    return buildLegs(1);
+        ),
+      ],
+    );
   }
 }
 
@@ -228,7 +207,7 @@ class _DualLegCard extends StatelessWidget {
   final String label;
   final Account? account;
   final bool isOutflow;
-  final double amount;
+  final double? amount;
   final VoidCallback onTapAccount;
   final VoidCallback onTapAmount;
 
@@ -378,7 +357,7 @@ class _AmountPill extends StatelessWidget {
   });
 
   final bool isOutflow;
-  final double amount;
+  final double? amount;
   final CurrencyInDB? currency;
   final VoidCallback onTap;
 
@@ -388,11 +367,8 @@ class _AmountPill extends StatelessWidget {
     final accent = isOutflow
         ? AppColors.of(context).danger
         : AppColors.of(context).success;
-    final style = Theme.of(context).textTheme.titleMedium!.copyWith(
-      fontSize: 17,
-      fontWeight: FontWeight.bold,
-      color: accent,
-    );
+    final style = Theme.of(context).textTheme.titleMedium!
+        .copyWith(fontSize: 17, fontWeight: FontWeight.bold, color: accent);
 
     return Material(
       color: scheme.surface,
@@ -408,21 +384,24 @@ class _AmountPill extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               spacing: 8,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(isOutflow ? '−' : '+', style: style),
-                    CurrencyDisplayer(
-                      amountToConvert: amount,
-                      currency: currency,
-                      integerStyle: style,
-                      decimalsStyle: style.copyWith(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w400,
+                if (amount == null)
+                  Text('—', style: style)
+                else
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(isOutflow ? '−' : '+', style: style),
+                      CurrencyDisplayer(
+                        amountToConvert: amount!,
+                        currency: currency,
+                        integerStyle: style,
+                        decimalsStyle: style.copyWith(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w400,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
                 Icon(
                   Icons.calculate_outlined,
                   size: 18,
@@ -507,10 +486,8 @@ class _CustomAmountsChip extends StatelessWidget {
                   Translations.of(context).transfer.form.custom_amounts,
                   maxLines: 1,
                   softWrap: false,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: color,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(color: color, fontWeight: FontWeight.w600),
                 ),
               ],
             ),

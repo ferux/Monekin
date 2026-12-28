@@ -1439,6 +1439,7 @@
       "units_available": "{{quantity}} available",
       "not_enough_units": "You do not hold that many units",
       "opening_position": "Opening position",
+      "cash_movement": "Cash movement",
       "add_position": "Add position",
       "positions_history": "Position history",
       "edit_snapshot": "Edit snapshot",
