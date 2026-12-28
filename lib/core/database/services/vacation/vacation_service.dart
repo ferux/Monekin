@@ -20,6 +20,18 @@ class VacationValidationException implements Exception {
   final VacationValidationIssue issue;
 }
 
+class VacationSchedule {
+  const VacationSchedule({required this.trips, required this.indefiniteTag});
+
+  final List<Vacation> trips;
+  final Tag? indefiniteTag;
+
+  ({List<Vacation> trips, Tag? tag}) activeAt(DateTime date) {
+    final active = trips.where((trip) => trip.includesDate(date)).toList();
+    return (trips: active, tag: active.firstOrNull?.tag ?? indefiniteTag);
+  }
+}
+
 class VacationService {
   VacationService._(this.db);
   static final instance = VacationService._(AppDB.instance);
@@ -31,49 +43,45 @@ class VacationService {
 
   static const _dates = DateTypeConverter();
 
-  Stream<List<Vacation>> watchVacations() {
+  Stream<VacationSchedule> watchSchedule() {
     return db
         .customSelect(
           '''
-          SELECT tags.*, v.start_date, v.end_date
-          FROM ferux_vacations v
-          JOIN tags ON tags.id = v.tag_id
+          SELECT tags.*, v.start_date, v.end_date, s.value IS NOT NULL AS indefinite
+          FROM tags
+          LEFT JOIN ferux_vacations v ON v.tag_id = tags.id
+          LEFT JOIN ferux_settings s ON s.key = 'vacationTagId' AND s.value = tags.id
+          WHERE v.tag_id IS NOT NULL OR s.value IS NOT NULL
           ORDER BY v.start_date DESC, tags.name
           ''',
           readsFrom: {db.tags},
         )
-        .map(
-          (row) => Vacation(
-            tag: Tag.fromTagInDB(db.tags.map(row.data)),
-            startDate: _dates.fromSql(row.read<String>('start_date')),
-            endDate: _dates.fromSql(row.read<String>('end_date')),
-          ),
-        )
-        .watch();
+        .watch()
+        .map((rows) {
+          final trips = <Vacation>[];
+          Tag? indefinite;
+          for (final row in rows) {
+            final tag = Tag.fromTagInDB(db.tags.map(row.data));
+            if (row.read<bool>('indefinite')) indefinite = tag;
+            final start = row.readNullable<String>('start_date');
+            if (start == null) continue;
+            trips.add(
+              Vacation(
+                tag: tag,
+                startDate: _dates.fromSql(start),
+                endDate: _dates.fromSql(row.read<String>('end_date')),
+              ),
+            );
+          }
+          return VacationSchedule(trips: trips, indefiniteTag: indefinite);
+        });
   }
 
-  Stream<Tag?> watchActiveTag(DateTime now) {
-    return db
-        .customSelect(
-          '''
-          SELECT tags.*
-          FROM tags
-          LEFT JOIN ferux_vacations v ON v.tag_id = tags.id
-            AND ? BETWEEN v.start_date AND v.end_date
-          WHERE v.tag_id IS NOT NULL OR tags.id = (
-            SELECT value FROM ferux_settings WHERE key = 'vacationTagId'
-          )
-          ORDER BY v.tag_id IS NULL, v.start_date DESC
-          LIMIT 1
-          ''',
-          variables: [Variable.withString(_dates.toSql(now.toLocal()))],
-          readsFrom: {db.tags},
-        )
-        .watchSingleOrNull()
-        .map(
-          (row) => row == null ? null : Tag.fromTagInDB(db.tags.map(row.data)),
-        );
-  }
+  Stream<List<Vacation>> watchVacations() =>
+      watchSchedule().map((schedule) => schedule.trips);
+
+  Stream<Tag?> watchActiveTag(DateTime now) =>
+      watchSchedule().map((schedule) => schedule.activeAt(now).tag);
 
   Future<Vacation> createVacation({
     required String name,

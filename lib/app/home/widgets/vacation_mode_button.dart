@@ -1,30 +1,24 @@
-import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:monekin/app/vacations/vacation_day.dart';
 import 'package:monekin/app/vacations/vacations.page.dart';
 import 'package:monekin/core/database/services/tags/tags_service.dart';
 import 'package:monekin/core/database/services/vacation/vacation_service.dart';
-import 'package:monekin/core/models/tags/tag.dart';
-import 'package:monekin/core/models/vacation/vacation.dart';
 import 'package:monekin/core/presentation/helpers/snackbar.dart';
 import 'package:monekin/core/routes/route_utils.dart';
 import 'package:monekin/i18n/generated/translations.g.dart';
-import 'package:rxdart/rxdart.dart';
 
 class VacationModeButton extends StatefulWidget {
-  const VacationModeButton({super.key});
+  const VacationModeButton({super.key, this.clock = DateTime.now});
+
+  final DateTime Function() clock;
 
   @override
   State<VacationModeButton> createState() => _VacationModeButtonState();
 }
 
 class _VacationModeButtonState extends State<VacationModeButton> {
-  final _today = VacationDay();
-  final _vacationModes = Rx.combineLatest2(
-    VacationService.instance.watchVacations(),
-    TagService.instance.watchVacationTag(),
-    (vacations, tag) => (vacations: vacations, indefiniteTag: tag),
-  );
+  late final _today = VacationDay(clock: widget.clock);
+  final _vacationModes = VacationService.instance.watchSchedule();
 
   @override
   void dispose() {
@@ -44,19 +38,18 @@ class _VacationModeButtonState extends State<VacationModeButton> {
   @override
   Widget build(BuildContext context) {
     final labels = Translations.of(context).vacation;
-    void openVacations() => RouteUtils.pushRoute(const VacationsPage());
+    void openVacations() =>
+        RouteUtils.pushRoute(VacationsPage(clock: widget.clock));
 
-    return StreamBuilder<({List<Vacation> vacations, Tag? indefiniteTag})>(
+    return StreamBuilder<VacationSchedule>(
       stream: _vacationModes,
       builder: (context, snapshot) {
         final modes = snapshot.data;
         return ValueListenableBuilder<DateTime>(
           valueListenable: _today,
           builder: (context, today, _) {
-            final currentTrip = modes?.vacations
-                .where((trip) => trip.includesDate(today))
-                .firstOrNull;
-            final label = currentTrip?.name ?? modes?.indefiniteTag?.name;
+            final active = modes?.activeAt(today);
+            final label = active?.tag?.name;
             if (label == null) {
               return IconButton.filledTonal(
                 tooltip: labels.title,
@@ -65,23 +58,28 @@ class _VacationModeButtonState extends State<VacationModeButton> {
               );
             }
 
+            final inTrip = active!.trips.isNotEmpty;
             return InputChip(
               avatar: Icon(
-                currentTrip == null
-                    ? Icons.beach_access_rounded
-                    : Icons.event_available_outlined,
+                inTrip
+                    ? Icons.event_available_outlined
+                    : Icons.beach_access_rounded,
                 size: 18,
               ),
               label: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: MediaQuery.sizeOf(context).width * 0.22,
                 ),
-                child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               tooltip: labels.title,
               onPressed: openVacations,
-              deleteButtonTooltipMessage: currentTrip == null ? labels.stop : null,
-              onDeleted: currentTrip == null ? _stopIndefiniteMode : null,
+              deleteButtonTooltipMessage: inTrip ? null : labels.stop,
+              onDeleted: inTrip ? null : _stopIndefiniteMode,
             );
           },
         );
