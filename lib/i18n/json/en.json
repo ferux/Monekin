@@ -180,6 +180,8 @@
     "load_error": "Couldn’t load transactions. Try again."
   },
   "FERUX_PORTFOLIO": {
+    "invalid_number": "Enter a valid number",
+    "save_error": "Couldn’t save the snapshot. Try again.",
     "currency_locked": "This account has snapshots. Create another account to use a different currency.",
     "currency_mismatch": "The last snapshot uses another currency. Save a manual snapshot with the current cash balance before refreshing.",
     "edit_positions": "Edit positions",

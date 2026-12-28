@@ -1,4 +1,4 @@
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show Value, Variable;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:monekin/app/transactions/details/utils/transaction_details.utils.dart';
 import 'package:monekin/core/database/app_db.dart';
@@ -36,6 +36,7 @@ void main() {
     String id, {
     String code = 'USD',
     double initial = 0,
+    DateTime? opened,
     AccountTrackingMode tracking = AccountTrackingMode.holdings,
   }) async {
     await accounts.insertAccount(
@@ -44,7 +45,7 @@ void main() {
         name: id,
         type: AccountType.investment,
         trackingMode: tracking,
-        date: opening,
+        date: opened ?? opening,
         iniValue: initial,
         isSaving: false,
         iconId: 'wallet',
@@ -75,6 +76,232 @@ void main() {
       expected,
     );
   }
+
+  Future<Account> switchMode(
+    Account account,
+    AccountTrackingMode mode,
+    DateTime date,
+  ) async {
+    await db.transaction(() async {
+      await holdings.convertTrackingMode(
+        accountId: account.id,
+        to: mode,
+        date: date,
+        snapshotCash: await accounts
+            .getAccountCash(account: account, date: date)
+            .first,
+      );
+      await accounts.updateAccount(account.copyWith(trackingMode: mode));
+    });
+    return (await accounts.getAccountById(account.id).first)!;
+  }
+
+  for (final withPositions in [false, true]) {
+    test(
+      'switching tracking mode carries snapshot cash once (positions: $withPositions)',
+      () async {
+        final id = 'cash-$withPositions';
+        final date = DateTime(2020, 1, 2);
+        var account = await open(id, code: 'EUR', opened: DateTime(2020));
+        await SecurityService.instance.insertSecurity(
+          SecurityInDB(
+            id: id,
+            name: id,
+            type: SecurityType.stock,
+            currencyId: 'EUR',
+            currentPrice: 50,
+          ),
+        );
+        await holdings.saveAccountSnapshot(
+          accountId: id,
+          date: date,
+          cash: 120,
+          positions: [
+            if (withPositions) (securityId: id, quantity: 3, avgCostPrice: 42),
+          ],
+        );
+        final income =
+            (await CategoryService.instance.getMainCategories().first)
+                .firstWhere((c) => c.type.isIncome);
+        for (final (day, value) in [(1, 5.0), (3, 10.0)]) {
+          await TransactionService.instance.insertTransaction(
+            TransactionInDB(
+              id: '$id-$day',
+              accountID: id,
+              date: DateTime(2020, 1, day, 12),
+              categoryID: income.id,
+              type: TransactionType.income,
+              value: value,
+              isHidden: false,
+            ),
+          );
+        }
+
+        final switchDate = DateTime(2020, 1, 4);
+        final expected = withPositions ? 280.0 : 130.0;
+        await checkBalances(account, switchDate, expected);
+        account = await switchMode(
+          account,
+          AccountTrackingMode.transactions,
+          switchDate,
+        );
+        expect(account.iniValue, 0);
+        expect(
+          await accounts
+              .getAccountCash(account: account, date: switchDate)
+              .first,
+          130,
+        );
+        await checkBalances(account, switchDate, expected);
+        await checkBalances(account, DateTime(2020, 1, 1, 23), 5);
+        if (withPositions) {
+          final position = (await holdings.getHolding(id, id).first)!;
+          expect(position.quantity, 3);
+          expect(position.avgCostPrice, 42);
+        }
+
+        account = await switchMode(
+          account,
+          AccountTrackingMode.holdings,
+          DateTime(2020, 1, 5),
+        );
+        account = await switchMode(
+          account,
+          AccountTrackingMode.transactions,
+          DateTime(2020, 1, 6),
+        );
+        await checkBalances(account, DateTime(2020, 1, 6), expected);
+        expect(
+          await accounts
+              .getAccountCash(account: account, date: switchDate)
+              .first,
+          130,
+        );
+        await checkBalances(account, switchDate, expected);
+        final rows = await (db.select(
+          db.transactions,
+        )..where((t) => t.accountID.equals(id))).get();
+        expect(
+          rows.where((t) => t.type.isIncomeOrExpense).map((t) => t.value),
+          unorderedEquals([5, 10]),
+        );
+        expect(
+          rows.where((t) => t.type.isInvestment).map((t) => t.value),
+          withPositions ? [0] : [],
+        );
+
+        await holdings.buy(
+          accountId: id,
+          securityId: id,
+          quantity: 1,
+          pricePerUnit: 50,
+          date: DateTime(2020, 1, 7),
+        );
+        await checkBalances(account, DateTime(2020, 1, 7), expected);
+        account = await switchMode(
+          account,
+          AccountTrackingMode.holdings,
+          DateTime(2020, 1, 8),
+        );
+        account = await switchMode(
+          account,
+          AccountTrackingMode.transactions,
+          DateTime(2020, 1, 9),
+        );
+        await checkBalances(account, DateTime(2020, 1, 9), expected);
+        expect(
+          await accounts
+              .getAccountCash(account: account, date: DateTime(2020, 1, 9))
+              .first,
+          80,
+        );
+
+        final anchor = (await holdings.getAccountSnapshots(id).first)[1];
+        await holdings.deleteAccountSnapshot(anchor.id, id);
+        expect(
+          await db
+              .customSelect(
+                'SELECT key FROM ferux_settings WHERE key = ?',
+                variables: [
+                  Variable.withString('snapshotCashAnchor:${anchor.id}'),
+                ],
+              )
+              .get(),
+          isEmpty,
+        );
+        await accounts.deleteAccount(id);
+      },
+    );
+  }
+
+  test('failed mode switch leaves the cash anchor and the opening trade uncommitted', () async {
+    final account = await open('rollback', code: 'EUR', opened: DateTime(2020));
+    await SecurityService.instance.insertSecurity(
+      const SecurityInDB(
+        id: 'rollback-stock',
+        name: 'Stock',
+        type: SecurityType.stock,
+        currencyId: 'EUR',
+        currentPrice: 50,
+      ),
+    );
+    await holdings.saveAccountSnapshot(
+      accountId: account.id,
+      date: DateTime(2020, 1, 2),
+      cash: 120,
+      positions: [
+        (securityId: 'rollback-stock', quantity: 3, avgCostPrice: 42),
+      ],
+    );
+    final original =
+        (await holdings.getAccountSnapshots(account.id).first).single;
+    await db.customStatement('''
+      CREATE TRIGGER reject_conversion BEFORE UPDATE ON accounts
+      WHEN NEW.id = 'rollback'
+      BEGIN SELECT RAISE(ABORT, 'rejected'); END
+    ''');
+    final date = DateTime(2020, 1, 3);
+    await expectLater(
+      switchMode(account, AccountTrackingMode.transactions, date),
+      throwsA(isA<Exception>()),
+    );
+    expect(
+      (await accounts.getAccountById(account.id).first)!.trackingMode,
+      AccountTrackingMode.holdings,
+    );
+    expect(
+      await (db.select(
+        db.transactions,
+      )..where((t) => t.accountID.equals(account.id))).get(),
+      isEmpty,
+    );
+    expect(
+      await db
+          .customSelect(
+            'SELECT key FROM ferux_settings WHERE key = ?',
+            variables: [
+              Variable.withString('snapshotCashAnchor:${original.id}'),
+            ],
+          )
+          .get(),
+      isEmpty,
+    );
+    await checkBalances(account, date, 270);
+    await db.customStatement('DROP TRIGGER reject_conversion');
+    await switchMode(account, AccountTrackingMode.transactions, date);
+    await accounts.deleteAccount(account.id);
+    expect(
+      await db
+          .customSelect(
+            'SELECT key FROM ferux_settings WHERE key = ?',
+            variables: [
+              Variable.withString('snapshotCashAnchor:${original.id}'),
+            ],
+          )
+          .get(),
+      isEmpty,
+    );
+  });
 
   test(
     'Accept today cannot credit an uncovered sale after switching to snapshots',

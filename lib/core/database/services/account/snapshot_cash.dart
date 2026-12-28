@@ -19,9 +19,14 @@ String snapshotMovementsSql({
     ${after == null ? '' : 'AND julianday(t.date) > julianday($after)'}
 ''';
 
-String latestSnapshotIdSql(String account, String through) =>
+String latestSnapshotIdSql(
+  String account,
+  String through, {
+  String condition = '',
+}) =>
     '''
   SELECT s.id FROM accountSnapshots s
   WHERE s.accountID = $account AND julianday(s.date) <= julianday($through)
+  $condition
   ORDER BY julianday(s.date) DESC, s.date DESC LIMIT 1
 ''';

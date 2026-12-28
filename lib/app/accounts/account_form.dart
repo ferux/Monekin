@@ -198,13 +198,22 @@ class _AccountFormPageState extends State<AccountFormPage> {
           to: accountToSubmit.trackingMode,
           date: conversionDate,
           anchorTradeTitle: t.assets.holdings.opening_position,
-          snapshotCash: await accountService
-              .getAccountCash(account: existingAccount, date: conversionDate)
-              .first,
+          snapshotCash:
+              accountToSubmit.trackingMode == AccountTrackingMode.holdings
+              ? await accountService
+                    .getAccountCash(
+                      account: existingAccount,
+                      date: conversionDate,
+                    )
+                    .first
+              : 0,
         );
       }
 
-      return accountService.updateAccount(accountToSubmit);
+      if (!await accountService.updateAccount(accountToSubmit)) {
+        throw StateError('Account could not be updated');
+      }
+      return true;
     });
   }
 

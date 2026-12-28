@@ -411,7 +411,8 @@ class AccountService {
   }
 
   /// Correction that lets portfolio snapshots own the **cash** of the accounts
-  /// tracked in [AccountTrackingMode.holdings].
+  /// tracked in [AccountTrackingMode.holdings], or explicitly carried into
+  /// [AccountTrackingMode.transactions] during conversion.
   ///
   /// A snapshot states the account's whole state on its date: what it held and
   /// how much cash it had. From that date on, that declared cash is the cash
@@ -425,7 +426,9 @@ class AccountService {
   /// Adj(a, t)  = snapshotCash(a, d) - (Ini(a) + L(a, d))
   /// ```
   ///
-  /// where `d` is the date of the latest snapshot on or before `t`. The two
+  /// In holdings mode `d` is the date of the latest snapshot on or before `t`.
+  /// In transactions mode it is the selected cash anchor, effective from its
+  /// original date. The two
   /// ledgers cancel out, leaving `snapshotCash + the flows posted after d`.
   /// Accounts with no snapshot on or before `t` contribute 0, so every other
   /// account keeps its plain ledger balance.
@@ -503,9 +506,14 @@ class AccountService {
     FROM accounts
     JOIN accountSnapshots acs
       ON acs.accountID = accounts.id
-     AND acs.id = (${latestSnapshotIdSql('accounts.id', '?')})
+     AND acs.id = (${latestSnapshotIdSql('accounts.id', '?', condition: '''
+       AND (accounts.trackingMode = 'holdings' OR EXISTS (
+         SELECT 1 FROM ferux_settings
+         WHERE key = '$snapshotCashAnchorPrefix' || s.id AND value = s.accountID
+       ))
+     ''')})
     $rateJoin
-    WHERE accounts.trackingMode = 'holdings'
+    WHERE 1 = 1
       ${accountIdsCount != null ? 'AND accounts.id IN (${List.filled(accountIdsCount, '?').join(', ')})' : ''}
     """;
 
