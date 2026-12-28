@@ -147,6 +147,7 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
   bool _noResults = false;
   bool _manualPriceNeeded = false;
   bool _currencySelectedManually = false;
+  String? _selectedSymbol;
   String? _filledPrice;
   List<MarketSearchResult> _onlineResults = const [];
   bool _onlineSearching = false;
@@ -317,9 +318,14 @@ class _SecurityFormPageState extends State<_SecurityFormPage> {
     FocusScope.of(context).unfocus();
 
     setState(() {
+      // Typing a new search can change the ticker before the user picks a result.
+      final replacingStock =
+          _selectedSymbol != null && _selectedSymbol != result.symbol;
+      if (replacingStock) _currencySelectedManually = false;
+      if (replacingStock || _filledPrice != null) _priceController.clear();
+      _selectedSymbol = result.symbol;
       _nameController.text = result.name;
       _tickerController.text = result.symbol;
-      if (_filledPrice != null) _priceController.clear();
       _manualPriceNeeded = false;
       _noResults = false;
       _type = MarketDataService.securityTypeFor(result.quoteType);

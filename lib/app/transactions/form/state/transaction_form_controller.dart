@@ -1216,9 +1216,7 @@ class TransactionFormController extends ChangeNotifier {
       accountID: postingFrom.id,
       value: signedValue,
       isHidden: false,
-      status: recurrentRule.isNoRecurrent && date.compareTo(DateTime.now()) > 0
-          ? TransactionStatus.pending
-          : status,
+      status: effectiveStatus,
       notes: notesController.text.isEmpty ? null : notesController.text,
       title: resolvedTitle,
       intervalEach: recurrentRule.intervalEach,
@@ -1357,10 +1355,8 @@ class TransactionFormController extends ChangeNotifier {
       type: TransactionType.investment,
       accountID: account.id,
       value: signedCash,
-      isHidden: false,
-      status: recurrentRule.isNoRecurrent && date.compareTo(DateTime.now()) > 0
-          ? TransactionStatus.pending
-          : status,
+      isHidden: _transactionToEdit?.isHidden ?? false,
+      status: effectiveStatus,
       notes: notesController.text.isEmpty ? null : notesController.text,
       title: resolvedTitle,
       intervalEach: recurrentRule.intervalEach,
@@ -1500,6 +1496,25 @@ class TransactionFormController extends ChangeNotifier {
     }
     _safeNotify();
     if (_security != null) unawaited(_loadTradeCurrencyAndRate());
+  }
+
+  bool get isFuturePayment =>
+      recurrentRule.isNoRecurrent && date.isAfter(DateTime.now());
+
+  TransactionStatus? get effectiveStatus {
+    if (!isFuturePayment) return status;
+
+    // Restored trades can already be posted. A note or tag edit must not
+    // reschedule them. The service validates explicit changes to their status.
+    final original = _transactionToEdit;
+    if (isSecurityTradeInvestment &&
+        original != null &&
+        original.recurrentInfo.isNoRecurrent &&
+        original.date.isAtSameMomentAs(date)) {
+      return status;
+    }
+
+    return TransactionStatus.pending;
   }
 
   void setStatus(TransactionStatus? v) {

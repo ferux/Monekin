@@ -91,6 +91,7 @@ void main() {
     double bought = 2,
     double sold = 2,
     double? previousSale,
+    TransactionStatus status = TransactionStatus.reconciled,
   }) async {
     await prepareBroker(id);
     // Restored files can contain a future sale already marked as reconciled.
@@ -112,7 +113,7 @@ void main() {
               pricePerUnit: 10,
               value: -qty * 10,
               type: TransactionType.investment,
-              status: TransactionStatus.reconciled,
+              status: tradeId == id ? status : TransactionStatus.reconciled,
               isHidden: false,
             ),
           );
@@ -450,6 +451,35 @@ void main() {
         () => service.getTransactionById(id).first,
       ))!;
       expect(saved.quantity, -rest);
+    });
+  }
+
+  for (final status in [
+    TransactionStatus.unreconciled,
+    TransactionStatus.reconciled,
+  ]) {
+    testWidgets('a note preserves a restored future sale ($status)', (
+      tester,
+    ) async {
+      final id = 'future-note-${status.name}';
+      final date = today.add(const Duration(days: 2));
+      final editor = (await tester.runAsync(
+        () => editSale(id, date, status: status),
+      ))!;
+      addTearDown(editor.dispose);
+      final context = await mountEditor(tester);
+      expect(editor.effectiveStatus, status);
+
+      editor.notesController.text = 'Keep the original sale';
+      await tester.runAsync(() => editor.submitForm(context));
+      await tester.pumpAndSettle();
+
+      final saved = (await tester.runAsync(
+        () => service.getTransactionById(id).first,
+      ))!;
+      expect(saved.notes, 'Keep the original sale');
+      expect(saved.status, status);
+      expect((saved.date, saved.quantity, saved.value), (date, -2, 20));
     });
   }
 

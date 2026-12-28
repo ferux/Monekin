@@ -22,15 +22,10 @@ class TransactionStatusSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.watch<TransactionFormController>();
-    final date = c.date;
     final status = c.status;
     final isRecurrent = c.recurrentRule.isRecurrent;
-    final isSelectorDisabled =
-        !isRecurrent && date.compareTo(DateTime.now()) > 0;
-
-    final selectedStatus = isSelectorDisabled
-        ? TransactionStatus.pending
-        : status;
+    final isSelectorDisabled = c.isFuturePayment;
+    final selectedStatus = c.effectiveStatus;
 
     return ListTile(
       leading: ScaledAnimatedSwitcher(
