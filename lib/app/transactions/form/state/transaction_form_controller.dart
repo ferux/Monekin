@@ -51,6 +51,8 @@ typedef ExpensePrefill = ({
   String? merchant,
 });
 
+enum _TradeTotalMode { automatic, manual, checkingSaved, savedAutomatic }
+
 class TransactionFormController extends ChangeNotifier {
   TransactionFormController({
     TransactionType? mode,
@@ -164,7 +166,7 @@ class TransactionFormController extends ChangeNotifier {
   // With the same currency the cash is always quantity × price, so the average
   // cost (which ignores the fees) stays consistent with it.
   final TextEditingController tradeTotalController = TextEditingController();
-  bool _customTradeTotal = false;
+  _TradeTotalMode _tradeTotalMode = _TradeTotalMode.automatic;
 
   bool _syncingTradeTotal = false;
   CurrencyInDB? _securityCurrency;
@@ -214,8 +216,12 @@ class TransactionFormController extends ChangeNotifier {
         security.currencyId != account.currencyId;
   }
 
-  bool get isTradeTotalCustom =>
-      _customTradeTotal || _securityToAccountRate == null;
+  bool get isTradeTotalCustom => switch (_tradeTotalMode) {
+    _TradeTotalMode.manual || _TradeTotalMode.checkingSaved => true,
+    _TradeTotalMode.automatic => _securityToAccountRate == null,
+    _TradeTotalMode.savedAutomatic =>
+      _convertedTradeTotal(securityTradeTotal) != securityTradeCashAmount,
+  };
 
   /// The stored rate from the security currency to the account one.
   double? get securityToAccountRate => _securityToAccountRate;
@@ -255,12 +261,44 @@ class TransactionFormController extends ChangeNotifier {
         0;
   }
 
+  double? _convertedTradeTotal(double total) {
+    final rate = _securityToAccountRate;
+    if (rate == null) return null;
+
+    final converted = total * rate;
+    if (!converted.isFinite) return null;
+    return converted.roundWithDecimals(fromAccount!.currency.decimalPlaces);
+  }
+
   void _syncTradeTotal() {
-    if (_customTradeTotal || !isTradeCurrencyMismatch) return;
-    final converted = securityTradeConvertedValue;
-    final amount = converted == null || !converted.isFinite
-        ? 0.0
-        : converted.roundWithDecimals(fromAccount!.currency.decimalPlaces);
+    if (!isTradeCurrencyMismatch || _tradeTotalMode == _TradeTotalMode.manual) {
+      return;
+    }
+
+    final edit = _transactionToEdit;
+    final savedQuantity = edit?.quantity?.abs();
+    final savedPrice = edit?.pricePerUnit;
+    if (edit != null && _tradeTotalMode == _TradeTotalMode.checkingSaved) {
+      if (_securityToAccountRate == null) return;
+      if (savedQuantity == null ||
+          savedPrice == null ||
+          _convertedTradeTotal(savedQuantity * savedPrice) != edit.value.abs()) {
+        _tradeTotalMode = _TradeTotalMode.manual;
+        return;
+      }
+      _tradeTotalMode = _TradeTotalMode.savedAutomatic;
+    }
+
+    // A quote refresh alone must never reprice an existing transaction.
+    final keepSaved = edit != null &&
+        _tradeTotalMode == _TradeTotalMode.savedAutomatic &&
+        savedQuantity == securityTradeQuantity &&
+        savedPrice == securityTradePricePerUnit &&
+        DateUtils.isSameDay(edit.date, date);
+    final amount = keepSaved
+        ? edit.value.abs()
+        : _convertedTradeTotal(securityTradeTotal) ?? 0.0;
+
     _syncingTradeTotal = true;
     tradeTotalController.text = _plainNumber(amount);
     _syncingTradeTotal = false;
@@ -268,17 +306,17 @@ class TransactionFormController extends ChangeNotifier {
 
   void _onTradeTotalChanged() {
     if (_syncingTradeTotal) return;
-    _customTradeTotal = true;
+    _tradeTotalMode = _TradeTotalMode.manual;
     _safeNotify();
   }
 
   /// With [v], the total can be typed. Without it, it goes back to the amount
   /// converted with the stored exchange rate.
   void setTradeTotalCustom(bool v) {
-    if (_customTradeTotal == v || (!v && _securityToAccountRate == null)) {
+    if (isTradeTotalCustom == v || (!v && _securityToAccountRate == null)) {
       return;
     }
-    _customTradeTotal = v;
+    _tradeTotalMode = v ? _TradeTotalMode.manual : _TradeTotalMode.automatic;
     if (!v) _syncTradeTotal();
     _safeNotify();
   }
@@ -405,8 +443,8 @@ class TransactionFormController extends ChangeNotifier {
       _securityTradeIsSell = (edit.quantity ?? 0) < 0;
       quantityController.text = _plainNumber((edit.quantity ?? 0).abs());
       priceController.text = _plainNumber(edit.pricePerUnit ?? 0);
-      _customTradeTotal = true;
       tradeTotalController.text = _plainNumber(edit.value.abs());
+      _tradeTotalMode = _TradeTotalMode.checkingSaved;
       _fillForm(edit);
       unawaited(_loadSecurity().then((_) => _loadSaleLimit()));
       return;
@@ -491,7 +529,7 @@ class TransactionFormController extends ChangeNotifier {
     _security = security;
     _securityCurrency = null;
     _securityToAccountRate = null;
-    _customTradeTotal = false;
+    _tradeTotalMode = _TradeTotalMode.automatic;
     priceController.text = _plainNumber(security.currentPrice ?? 0);
     _reloadSaleLimit();
     _safeNotify();
@@ -1552,7 +1590,7 @@ class TransactionFormController extends ChangeNotifier {
       }
       if (transactionType.isTransfer) _watchTransferRate();
       if (_security != null) {
-        _customTradeTotal = false;
+        _tradeTotalMode = _TradeTotalMode.automatic;
         unawaited(_loadTradeCurrencyAndRate());
       }
     }

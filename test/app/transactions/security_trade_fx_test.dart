@@ -19,6 +19,7 @@ import 'package:monekin/i18n/generated/translations.g.dart';
 import 'package:provider/provider.dart';
 
 import '../../support/isolated_app_db.dart';
+import '../../support/wait_for_change.dart';
 
 void main() {
   useIsolatedAppDatabase();
@@ -61,33 +62,15 @@ void main() {
     return (await AccountService.instance.getAccountById(id).first)!;
   }
 
-  Future<void> addRate() async {
+  Future<void> addRate([double rate = 0.01]) async {
     await rates.insertOrUpdateExchangeRate(
       ExchangeRateInDB(
         id: 'rate',
         currencyCode: 'RUB',
         date: due,
-        exchangeRate: 0.01,
+        exchangeRate: rate,
       ),
     );
-  }
-
-  Future<void> waitFor(
-    TransactionFormController form,
-    bool Function() ready,
-  ) async {
-    if (ready()) return;
-    final loaded = Completer<void>();
-    void listener() {
-      if (ready() && !loaded.isCompleted) loaded.complete();
-    }
-
-    form.addListener(listener);
-    try {
-      await loaded.future.timeout(const Duration(seconds: 5));
-    } finally {
-      form.removeListener(listener);
-    }
   }
 
   Future<BuildContext> mount(
@@ -159,7 +142,7 @@ void main() {
           isSell: sell,
         )..initialize();
         form.quantityController.text = '2';
-        await waitFor(form, () => form.securityCurrency != null);
+        await waitForChange(form, () => form.securityCurrency != null);
         return form;
       }))!;
       addTearDown(form.dispose);
@@ -194,7 +177,7 @@ void main() {
         form.setDate(due.subtract(const Duration(days: 1)));
         form.setDate(due);
         await addRate();
-        await waitFor(form, () => form.securityToAccountRate == 100);
+        await waitForChange(form, () => form.securityToAccountRate == 100);
       });
       await tester.pumpAndSettle();
       expect(form.securityTradeConvertedValue, 2000);
@@ -220,9 +203,9 @@ void main() {
           security: security,
         )..initialize();
         form.quantityController.text = '2';
-        await waitFor(form, () => form.securityCurrency != null);
+        await waitForChange(form, () => form.securityCurrency != null);
         await addRate();
-        await waitFor(form, () => form.securityToAccountRate == 100);
+        await waitForChange(form, () => form.securityToAccountRate == 100);
         return form;
       }))!;
       addTearDown(form.dispose);
@@ -240,7 +223,7 @@ void main() {
         final original = (await service.getTransactionById(row.id).first)!;
         final edit = TransactionFormController(transactionToEdit: original)
           ..initialize();
-        await waitFor(edit, () => edit.securityCurrency != null);
+        await waitForChange(edit, () => edit.securityCurrency != null);
         edit.notesController.text = 'Edited';
         return edit;
       }))!;
@@ -257,6 +240,102 @@ void main() {
       );
     },
   );
+
+  Future<TransactionFormController> editTrade(
+    String id, {
+    double cash = 2000,
+    double? quantity = 2,
+    double? price = 10,
+  }) async {
+    await broker(id);
+    await addRate();
+    await service.insertTransaction(
+      TransactionInDB(
+        id: id,
+        accountID: id,
+        date: due,
+        type: TransactionType.investment,
+        securityID: security.id,
+        quantity: quantity,
+        pricePerUnit: price,
+        value: -cash,
+        isHidden: false,
+      ),
+    );
+    final row = (await service.getTransactionById(id).first)!;
+    final edit = TransactionFormController(transactionToEdit: row)
+      ..initialize();
+    addTearDown(edit.dispose);
+    await waitForChange(edit, () => edit.securityToAccountRate == 100);
+    return edit;
+  }
+
+  testWidgets(
+    'reopening an automatic purchase recalculates quantity and price',
+    (tester) async {
+      final edit = (await tester.runAsync(() => editTrade('auto-edit')))!;
+      expect(edit.isTradeTotalCustom, isFalse);
+      edit.quantityController.text = '3';
+      expect(edit.securityTradeCashAmount, 3000);
+      edit.priceController.text = '11';
+      expect(edit.securityTradeCashAmount, 3300);
+      final context = await mount(tester, edit);
+      await tester.runAsync(() => edit.submitForm(context));
+      await tester.pumpAndSettle();
+      final saved = (await tester.runAsync(
+        () => service.getTransactionById('auto-edit').first,
+      ))!;
+      expect((saved.quantity, saved.pricePerUnit, saved.value), (3, 11, -3300));
+    },
+  );
+
+  testWidgets('a quote update during a note edit preserves the saved cash', (
+    tester,
+  ) async {
+    final edit = (await tester.runAsync(() => editTrade('note-edit')))!;
+    final context = await mount(tester, edit);
+    edit.notesController.text = 'Paid';
+    await tester.runAsync(() async {
+      await addRate(0.005);
+      await waitForChange(edit, () => edit.securityToAccountRate == 200);
+    });
+    await tester.pumpAndSettle();
+    expect(edit.securityTradeConvertedValue, 4000);
+    expect(edit.securityTradeCashAmount, 2000);
+    await tester.runAsync(() => edit.submitForm(context));
+    await tester.pumpAndSettle();
+    final saved = (await tester.runAsync(
+      () => service.getTransactionById('note-edit').first,
+    ))!;
+    expect((saved.notes, saved.value), ('Paid', -2000));
+  });
+
+  testWidgets('manual amounts stay fixed when the quantity changes', (
+    tester,
+  ) async {
+    final edit = (await tester.runAsync(
+      () => editTrade('manual-edit', cash: 2035),
+    ))!;
+    expect(edit.isTradeTotalCustom, isTrue);
+    edit.quantityController.text = '3';
+    expect(edit.securityTradeCashAmount, 2035);
+
+    edit.setTradeTotalCustom(false);
+    expect(edit.securityTradeCashAmount, 3000);
+    edit.setTradeTotalCustom(true);
+    edit.tradeTotalController.text = '3040';
+    edit.quantityController.text = '4';
+    expect(edit.securityTradeCashAmount, 3040);
+  });
+
+  test('an incomplete restored trade retains its saved amount', () async {
+    final missingPrice = await editTrade('missing-price', price: null);
+    final missingQuantity = await editTrade('missing-quantity', quantity: null);
+    for (final edit in [missingPrice, missingQuantity]) {
+      expect(edit.isTradeTotalCustom, isTrue);
+      expect(edit.securityTradeCashAmount, 2000);
+    }
+  });
 
   testWidgets('a recurring trade waits for its payment date quote', (
     tester,

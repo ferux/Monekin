@@ -18,6 +18,7 @@ import 'package:monekin/i18n/generated/translations.g.dart';
 import 'package:provider/provider.dart';
 
 import '../../support/isolated_app_db.dart';
+import '../../support/wait_for_change.dart';
 
 void main() {
   useIsolatedAppDatabase();
@@ -97,26 +98,6 @@ void main() {
     form.setDate(date);
     form.applyTransferSourceAmount(20);
     return form;
-  }
-
-  Future<void> waitForCredit(
-    TransactionFormController form,
-    double expected,
-  ) async {
-    if (form.defaultTransferCredit == expected) return;
-    final loaded = Completer<void>();
-    void listener() {
-      if (form.defaultTransferCredit == expected && !loaded.isCompleted) {
-        loaded.complete();
-      }
-    }
-
-    form.addListener(listener);
-    try {
-      await loaded.future.timeout(const Duration(seconds: 5));
-    } finally {
-      form.removeListener(listener);
-    }
   }
 
   Future<BuildContext> mount(
@@ -213,7 +194,7 @@ void main() {
     expect(form.customTransferAmounts, isTrue);
     await tester.runAsync(() async {
       await quote('RUB', 0.01);
-      await waitForCredit(form, 2000);
+      await waitForChange(form, () => form.defaultTransferCredit == 2000);
     });
     expect(form.transferCredit, 2035);
     await save(tester, form, context);
@@ -246,10 +227,10 @@ void main() {
 
       await tester.runAsync(() async {
         await quote('RUB', 0.01);
-        await waitForCredit(form, 20);
+        await waitForChange(form, () => form.defaultTransferCredit == 20);
         expect(form.transferRate, 1);
         await quote('RUB', 0.0105);
-        await waitForCredit(form, 21);
+        await waitForChange(form, () => form.defaultTransferCredit == 21);
       });
       await tester.pumpAndSettle();
       final credit = find.descendant(
@@ -276,10 +257,10 @@ void main() {
       final form = (await tester.runAsync(() async {
         await quote('KWD', 3);
         final form = await transfer('three', 'euro');
-        await waitForCredit(form, 60);
+        await waitForChange(form, () => form.defaultTransferCredit == 60);
         form.toggleDualLegFlowDirection();
         form.applyTransferSourceAmount(1);
-        await waitForCredit(form, 0.333);
+        await waitForChange(form, () => form.defaultTransferCredit == 0.333);
         form.applyTransferSourceAmount(2);
         return form;
       }))!;
